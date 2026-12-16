@@ -245,6 +245,7 @@ function SixLoveApp() {
   }) => {
     soundEngine.unlock();
     setAuthError(null);
+    setOnlineError(null);
     setAuthLoading(true);
     pendingRegOverridesRef.current = overrides;
     try {
@@ -252,11 +253,13 @@ function SixLoveApp() {
     } catch (err) {
       pendingRegOverridesRef.current = undefined;
       const msg = err instanceof Error ? err.message : 'Sign-in failed.';
-      setAuthError(
-        msg.includes('popup-closed-by-user')
-          ? 'Sign-in popup was closed. Try again or continue as Guest.'
-          : msg
-      );
+      const friendlyMsg = msg.includes('popup-closed-by-user')
+        ? 'Sign-in popup was closed. Try again or continue as Guest.'
+        : msg;
+      setAuthError(friendlyMsg);
+      if (screen === 'online-lobby') {
+        setOnlineError(friendlyMsg);
+      }
       setAuthLoading(false);
     }
   };
