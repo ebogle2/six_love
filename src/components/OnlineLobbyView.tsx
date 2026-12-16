@@ -233,9 +233,9 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
                           : 'bg-[#1B1410] border-amber-100/12'
                       }`}
                     >
-                      <div className="flex items-center justify-between text-xs text-amber-100/55">
-                        <span>{teamLabel}</span>
-                        <span>
+                      <div className="flex items-center justify-between gap-2 text-xs text-amber-100/55">
+                        <span className="min-w-0 truncate">{teamLabel}</span>
+                        <span className="shrink-0 whitespace-nowrap">
                           {slot.isHost
                             ? 'Host'
                             : slot.occupied

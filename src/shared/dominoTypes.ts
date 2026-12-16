@@ -6,6 +6,22 @@ export type SlamIntensity = 'soft' | 'firm' | 'slam';
 
 export type BoardEnd = 'left' | 'right';
 
+export const TURN_TIMER_SECONDS = 15;
+export const TURN_TIMER_MS = TURN_TIMER_SECONDS * 1000;
+
+export const ONLINE_PAUSE_BUDGET_SECONDS = 5 * 60;
+export const ONLINE_PAUSE_BUDGET_MS = ONLINE_PAUSE_BUDGET_SECONDS * 1000;
+
+export interface PauseStateView {
+  isPaused: boolean;
+  pausedBySeat: number | null;
+  pausedByName: string | null;
+  /** Per-seat remaining pause budget in ms (null for unlimited local games) */
+  pauseBudgetsMs: number[] | null;
+  /** Remaining ms on the active pause before automatic resume (null for unlimited local games) */
+  activePauseRemainingMs: number | null;
+}
+
 export interface Tile {
   id: string;
   a: number;

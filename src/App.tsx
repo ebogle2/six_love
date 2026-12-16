@@ -44,12 +44,13 @@ import {
   startNewRound,
   toPublicMatchView,
 } from './shared/dominoEngine';
-import { JAMAICAN_CALLS } from './shared/dominoTypes';
+import { JAMAICAN_CALLS, TURN_TIMER_MS } from './shared/dominoTypes';
 import type {
   BoardEnd,
   GameRuleMode,
   MatchState,
   OnlineRoomSummary,
+  PauseStateView,
   PlayStyleMode,
   PublicMatchView,
   SeatPlayer,
@@ -167,6 +168,9 @@ function SixLoveApp() {
   const [localMatch, setLocalMatch] = useState<MatchState | null>(null);
   const [localViewerSeat, setLocalViewerSeat] = useState<number>(0);
   const [privacyLockedForSeat, setPrivacyLockedForSeat] = useState<number | null>(null);
+  const [localPaused, setLocalPaused] = useState(false);
+  const [localTurnDeadlineMs, setLocalTurnDeadlineMs] = useState<number | null>(null);
+  const localPausedTurnRemainingRef = useRef<number | null>(null);
   const recordedMatchIdRef = useRef<string | null>(null);
 
   // Online Multiplayer State
@@ -177,6 +181,8 @@ function SixLoveApp() {
   const [wsAuthStatus, setWsAuthStatus] = useState<WsAuthStatus>('unauthenticated');
   const [publicRooms, setPublicRooms] = useState<OnlineRoomSummary[]>([]);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoomSnapshot | null>(null);
+  const [onlineTurnDeadlineMs, setOnlineTurnDeadlineMs] = useState<number | null>(null);
+  const [onlinePauseDeadlineMs, setOnlinePauseDeadlineMs] = useState<number | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
 
@@ -289,7 +295,11 @@ function SixLoveApp() {
     mpClientRef.current?.leaveRoom();
     mpClientRef.current?.disconnect();
     setOnlineRoom(null);
+    setOnlinePauseDeadlineMs(null);
+    setOnlineTurnDeadlineMs(null);
     setLocalMatch(null);
+    setLocalPaused(false);
+    localPausedTurnRemainingRef.current = null;
     if (!profile?.isGuest) {
       await signOutAccount();
     }
@@ -404,6 +414,25 @@ function SixLoveApp() {
         onRoomState: (snapshot) => {
           setOnlineError(null);
           setOnlineRoom(snapshot);
+          if (snapshot.pauseState?.isPaused) {
+            setOnlineTurnDeadlineMs(null);
+            if (typeof snapshot.pauseState.activePauseRemainingMs === 'number') {
+              setOnlinePauseDeadlineMs(Date.now() + snapshot.pauseState.activePauseRemainingMs);
+            } else {
+              setOnlinePauseDeadlineMs(null);
+            }
+          } else {
+            setOnlinePauseDeadlineMs(null);
+            if (
+              snapshot.match &&
+              snapshot.match.status === 'playing' &&
+              typeof snapshot.turnRemainingMs === 'number'
+            ) {
+              setOnlineTurnDeadlineMs(Date.now() + snapshot.turnRemainingMs);
+            } else {
+              setOnlineTurnDeadlineMs(null);
+            }
+          }
           if (snapshot.match) {
             setScreen('online-game');
             const ev = snapshot.event;
@@ -444,6 +473,8 @@ function SixLoveApp() {
         onEmote: (emote) => triggerShout(emote),
         onLeftRoom: () => {
           setOnlineRoom(null);
+          setOnlineTurnDeadlineMs(null);
+          setOnlinePauseDeadlineMs(null);
           setScreen((prev) => (prev === 'online-game' ? 'online-lobby' : prev));
         },
         onError: (message) => setOnlineError(message),
@@ -467,9 +498,11 @@ function SixLoveApp() {
     };
   }, []);
 
-  // Local Game: Handle AI Turns automatically
+  // Local Game: Handle AI Turns automatically (pauses indefinitely when localPaused is true)
   useEffect(() => {
-    if (screen !== 'local-game' || !localMatch || localMatch.status !== 'playing') return;
+    if (screen !== 'local-game' || !localMatch || localMatch.status !== 'playing' || localPaused) {
+      return;
+    }
     const activeSeat = localMatch.currentTurn;
     const activePlayer = localMatch.players[activeSeat];
     if (!activePlayer.isBot) {
@@ -535,8 +568,115 @@ function SixLoveApp() {
   }, [
     screen,
     localMatch,
+    localPaused,
     localPlayStyle,
     localViewerSeat,
+    triggerSlamFeedback,
+    recordStatsIfMatchEnded,
+  ]);
+
+  // Local Game: 15-Second Human Turn Timer with Automatic Move Selection (freezes while paused)
+  useEffect(() => {
+    if (
+      screen !== 'local-game' ||
+      !localMatch ||
+      localMatch.status !== 'playing' ||
+      privacyLockedForSeat !== null ||
+      localPaused
+    ) {
+      setLocalTurnDeadlineMs(null);
+      return;
+    }
+
+    const activeSeat = localMatch.currentTurn;
+    const activePlayer = localMatch.players[activeSeat];
+    if (!activePlayer || activePlayer.isBot) {
+      setLocalTurnDeadlineMs(null);
+      return;
+    }
+
+    const durationMs = localPausedTurnRemainingRef.current ?? TURN_TIMER_MS;
+    localPausedTurnRemainingRef.current = null;
+    const deadline = Date.now() + durationMs;
+    setLocalTurnDeadlineMs(deadline);
+
+    const timer = setTimeout(() => {
+      setLocalMatch((prev) => {
+        if (!prev || prev.status !== 'playing' || prev.currentTurn !== activeSeat) return prev;
+        const decision = chooseAiMove(prev, activeSeat);
+        if (decision.action === 'pass') {
+          const res = applyPassTurn(prev, activeSeat);
+          if (!res.ok) return prev;
+          const nextState: MatchState = {
+            ...res.nextState,
+            lastAction: res.nextState.lastAction
+              ? {
+                  ...res.nextState.lastAction,
+                  message: `Time up — ${prev.players[activeSeat].name} auto-knocked (Pass)`,
+                }
+              : null,
+          };
+          soundEngine.playTableKnock();
+          if (nextState.status === 'round-over' || nextState.status === 'match-over') {
+            setTimeout(() => {
+              if (nextState.roundSummary?.isSixLove) {
+                soundEngine.playSixLoveHorn();
+              } else {
+                soundEngine.playBlockedGame();
+              }
+            }, 260);
+            if (nextState.status === 'match-over') {
+              recordStatsIfMatchEnded(nextState, 0, localPlayStyle);
+            }
+          }
+          return nextState;
+        } else {
+          const res = applyPlayTile(prev, activeSeat, decision.tileId, decision.end, 'firm');
+          if (!res.ok) return prev;
+          const played = res.nextState.lastAction?.tile;
+          const nextState: MatchState = {
+            ...res.nextState,
+            lastAction: res.nextState.lastAction
+              ? {
+                  ...res.nextState.lastAction,
+                  message: played
+                    ? `Time up — ${prev.players[activeSeat].name} auto-played [${played.a}|${played.b}]`
+                    : `Time up — ${prev.players[activeSeat].name} auto-played`,
+                }
+              : null,
+          };
+          triggerSlamFeedback('firm');
+          if (nextState.status === 'round-over' || nextState.status === 'match-over') {
+            setTimeout(() => {
+              if (nextState.roundSummary?.isSixLove) {
+                soundEngine.playSixLoveHorn();
+              } else if (nextState.roundSummary?.isBrukUp) {
+                soundEngine.playBlockedGame();
+              } else {
+                soundEngine.playDominoVictory();
+              }
+            }, 260);
+            if (nextState.status === 'match-over') {
+              recordStatsIfMatchEnded(nextState, 0, localPlayStyle);
+            }
+          }
+          return nextState;
+        }
+      });
+    }, durationMs);
+
+    return () => clearTimeout(timer);
+  }, [
+    screen,
+    localMatch?.id,
+    localMatch?.roundNumber,
+    localMatch?.board.length,
+    localMatch?.currentTurn,
+    localMatch?.consecutivePasses,
+    localMatch?.status,
+    privacyLockedForSeat,
+    localPaused,
+    localPlayStyle,
     triggerSlamFeedback,
     recordStatsIfMatchEnded,
   ]);
@@ -586,6 +726,8 @@ function SixLoveApp() {
     });
 
     recordedMatchIdRef.current = null;
+    localPausedTurnRemainingRef.current = null;
+    setLocalPaused(false);
     setLocalPlayStyle(opts.playStyle);
     setLocalMatch(match);
 
@@ -601,6 +743,19 @@ function SixLoveApp() {
     }
 
     setScreen('local-game');
+  };
+
+  const handleLocalPause = () => {
+    if (!localMatch || localMatch.status !== 'playing' || localPaused) return;
+    if (localTurnDeadlineMs !== null) {
+      localPausedTurnRemainingRef.current = Math.max(1000, localTurnDeadlineMs - Date.now());
+    }
+    setLocalPaused(true);
+    setLocalTurnDeadlineMs(null);
+  };
+
+  const handleLocalResume = () => {
+    setLocalPaused(false);
   };
 
   const handleQuickDeal = () => {
@@ -619,7 +774,8 @@ function SixLoveApp() {
     end: BoardEnd,
     slamIntensity: SlamIntensity
   ) => {
-    if (!localMatch) return;
+    if (!localMatch || localPaused) return;
+    localPausedTurnRemainingRef.current = null;
     const res = applyPlayTile(localMatch, localViewerSeat, tileId, end, slamIntensity);
     if (!res.ok) return;
 
@@ -643,7 +799,8 @@ function SixLoveApp() {
   };
 
   const handleLocalPass = () => {
-    if (!localMatch) return;
+    if (!localMatch || localPaused) return;
+    localPausedTurnRemainingRef.current = null;
     const res = applyPassTurn(localMatch, localViewerSeat);
     if (!res.ok) return;
 
@@ -667,6 +824,8 @@ function SixLoveApp() {
   const handleLocalNextRound = () => {
     if (!localMatch) return;
     soundEngine.playBoneShuffle();
+    localPausedTurnRemainingRef.current = null;
+    setLocalPaused(false);
     const starter = getNextRoundStarterSeat(localMatch);
     const next = startNewRound(localMatch, starter);
     setLocalMatch(next);
@@ -681,6 +840,8 @@ function SixLoveApp() {
     if (!localMatch) return;
     soundEngine.playBoneShuffle();
     recordedMatchIdRef.current = null;
+    localPausedTurnRemainingRef.current = null;
+    setLocalPaused(false);
     const fresh = createMatchState({
       id: `local-${Date.now()}`,
       ruleMode: localMatch.ruleMode,
@@ -842,6 +1003,22 @@ function SixLoveApp() {
           match={activeLocalPublicView}
           playStyle={localPlayStyle}
           defaultSlamIntensity={profile.defaultSlamIntensity}
+          turnDeadlineMs={localTurnDeadlineMs}
+          pauseState={
+            {
+              isPaused: localPaused,
+              pausedBySeat: localPaused ? localViewerSeat : null,
+              pausedByName: localPaused
+                ? activeLocalPublicView.players[localViewerSeat]?.name ?? profile.displayName
+                : null,
+              pauseBudgetsMs: null,
+              activePauseRemainingMs: null,
+            } satisfies PauseStateView
+          }
+          pauseDeadlineMs={null}
+          canResume={true}
+          onPauseGame={handleLocalPause}
+          onResumeGame={handleLocalResume}
           slamShakeKey={slamShakeKey}
           activeShout={activeShout}
           privacyLockedForSeat={privacyLockedForSeat}
@@ -853,6 +1030,9 @@ function SixLoveApp() {
           onSendCall={handleLocalCall}
           onLeave={() => {
             setLocalMatch(null);
+            setLocalTurnDeadlineMs(null);
+            setLocalPaused(false);
+            localPausedTurnRemainingRef.current = null;
             setPrivacyLockedForSeat(null);
             setScreen('home');
           }}
@@ -865,6 +1045,21 @@ function SixLoveApp() {
           playStyle={'online' as PlayStyleMode}
           defaultSlamIntensity={profile.defaultSlamIntensity}
           roomCode={onlineRoom.code}
+          turnDeadlineMs={onlineTurnDeadlineMs}
+          pauseState={onlineRoom.pauseState ?? null}
+          pauseDeadlineMs={onlinePauseDeadlineMs}
+          canResume={Boolean(
+            onlineRoom.isHost || onlineRoom.pauseState?.pausedBySeat === onlineRoom.seat
+          )}
+          tableError={onlineError}
+          onPauseGame={() => {
+            setOnlineError(null);
+            mpClientRef.current?.pauseGame();
+          }}
+          onResumeGame={() => {
+            setOnlineError(null);
+            mpClientRef.current?.resumeGame();
+          }}
           slamShakeKey={slamShakeKey}
           activeShout={activeShout}
           privacyLockedForSeat={null}
@@ -879,6 +1074,8 @@ function SixLoveApp() {
           onLeave={() => {
             mpClientRef.current?.leaveRoom();
             setOnlineRoom(null);
+            setOnlineTurnDeadlineMs(null);
+            setOnlinePauseDeadlineMs(null);
             setScreen('home');
           }}
         />

@@ -2,6 +2,7 @@ import type {
   BoardEnd,
   GameRuleMode,
   OnlineRoomSummary,
+  PauseStateView,
   PublicMatchView,
   SlamIntensity,
   TableEmote,
@@ -27,6 +28,8 @@ export interface OnlineRoomSnapshot {
   fillWithBots: boolean;
   slots: OnlineSlotView[];
   match: PublicMatchView | null;
+  turnRemainingMs?: number | null;
+  pauseState?: PauseStateView | null;
   event: {
     eventType: 'play' | 'pass' | 'round-over' | 'match-over' | 'round-start';
     slamIntensity?: SlamIntensity;
@@ -265,5 +268,13 @@ export class MultiplayerClient {
 
   public sendEmote(callId: string): void {
     this.sendAuthed({ type: 'send_emote', callId });
+  }
+
+  public pauseGame(): void {
+    this.sendAuthed({ type: 'pause_game' });
+  }
+
+  public resumeGame(): void {
+    this.sendAuthed({ type: 'resume_game' });
   }
 }

@@ -1,10 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, Copy, Eye, Hand, Megaphone } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, Check, Clock, Copy, Eye, Hand, Megaphone, Pause, Play } from 'lucide-react';
 import { soundEngine } from '../audio/dominoSoundEngine';
 import { getLegalEndsForTile, getLegalMovesForHand } from '../shared/dominoEngine';
-import { JAMAICAN_CALLS } from '../shared/dominoTypes';
+import {
+  JAMAICAN_CALLS,
+  ONLINE_PAUSE_BUDGET_MS,
+  TURN_TIMER_MS,
+} from '../shared/dominoTypes';
 import type {
   BoardEnd,
+  PauseStateView,
   PlayStyleMode,
   PublicMatchView,
   SlamIntensity,
@@ -15,11 +20,25 @@ import { DominoBoard } from './DominoBoard';
 import { DominoTile } from './DominoTile';
 import { RoundModal } from './RoundModal';
 
+function formatPauseClock(ms: number): string {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 interface GameTableViewProps {
   match: PublicMatchView;
   playStyle: PlayStyleMode;
   defaultSlamIntensity: SlamIntensity;
   roomCode?: string | null;
+  turnDeadlineMs: number | null;
+  pauseState: PauseStateView | null;
+  pauseDeadlineMs: number | null;
+  canResume: boolean;
+  tableError?: string | null;
+  onPauseGame: () => void;
+  onResumeGame: () => void;
   slamShakeKey: number;
   activeShout: TableEmote | null;
   privacyLockedForSeat: number | null;
@@ -34,8 +53,16 @@ interface GameTableViewProps {
 
 export const GameTableView: React.FC<GameTableViewProps> = ({
   match,
+  playStyle,
   defaultSlamIntensity,
   roomCode,
+  turnDeadlineMs,
+  pauseState,
+  pauseDeadlineMs,
+  canResume,
+  tableError,
+  onPauseGame,
+  onResumeGame,
   slamShakeKey,
   activeShout,
   privacyLockedForSeat,
@@ -51,6 +78,9 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
   const [callsOpen, setCallsOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [remainingMs, setRemainingMs] = useState<number | null>(null);
+  const [pauseRemainingMs, setPauseRemainingMs] = useState<number | null>(null);
+  const lastWarnSecRef = useRef<number | null>(null);
   const [isCompactMobile, setIsCompactMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
@@ -66,8 +96,18 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   }, []);
 
   const viewerSeat = match.viewerSeat >= 0 ? match.viewerSeat : 0;
+  const isPaused = Boolean(pauseState?.isPaused);
+  const isOnline = playStyle === 'online';
+  const myOnlinePauseBudgetMs =
+    isOnline && pauseState?.pauseBudgetsMs
+      ? (pauseState.pauseBudgetsMs[viewerSeat] ?? ONLINE_PAUSE_BUDGET_MS)
+      : null;
+  const isMyPauseExhausted =
+    myOnlinePauseBudgetMs !== null && myOnlinePauseBudgetMs <= 0;
+
   const isMyTurn =
     match.status === 'playing' &&
+    !isPaused &&
     match.currentTurn === viewerSeat &&
     privacyLockedForSeat === null;
 
@@ -95,7 +135,56 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
   useEffect(() => {
     setSelectedTileId(null);
-  }, [match.currentTurn, match.board.length, match.roundNumber]);
+  }, [match.currentTurn, match.board.length, match.roundNumber, isPaused]);
+
+  // Smooth 15-second turn countdown display + subtle final-3s warning tick on your turn
+  useEffect(() => {
+    if (turnDeadlineMs === null || match.status !== 'playing' || isPaused) {
+      setRemainingMs(null);
+      lastWarnSecRef.current = null;
+      return;
+    }
+
+    lastWarnSecRef.current = null;
+
+    const tick = () => {
+      const left = Math.max(0, turnDeadlineMs - Date.now());
+      setRemainingMs(left);
+      const sec = Math.ceil(left / 1000);
+      if (isMyTurn && sec >= 1 && sec <= 3 && lastWarnSecRef.current !== sec) {
+        lastWarnSecRef.current = sec;
+        soundEngine.playTileTick();
+      }
+    };
+
+    tick();
+    const interval = setInterval(tick, 100);
+    return () => clearInterval(interval);
+  }, [turnDeadlineMs, match.status, isMyTurn, isPaused]);
+
+  // Smooth online 5-minute pause countdown display
+  useEffect(() => {
+    if (!isPaused || pauseDeadlineMs === null) {
+      setPauseRemainingMs(null);
+      return;
+    }
+
+    const tick = () => {
+      setPauseRemainingMs(Math.max(0, pauseDeadlineMs - Date.now()));
+    };
+    tick();
+    const interval = setInterval(tick, 200);
+    return () => clearInterval(interval);
+  }, [isPaused, pauseDeadlineMs]);
+
+  const timerSeconds = remainingMs !== null ? Math.ceil(remainingMs / 1000) : null;
+  const timerProgressPct =
+    remainingMs !== null ? Math.max(0, Math.min(100, (remainingMs / TURN_TIMER_MS) * 100)) : 0;
+  const isTimerUrgent = timerSeconds !== null && timerSeconds <= 5;
+  const pauseProgressPct =
+    pauseRemainingMs !== null
+      ? Math.max(0, Math.min(100, (pauseRemainingMs / ONLINE_PAUSE_BUDGET_MS) * 100))
+      : 0;
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -195,14 +284,14 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
     return (
       <div
-        className={`flex items-center gap-2 rounded-xl px-2.5 py-1.5 border backdrop-blur-sm transition-colors ${
+        className={`flex items-center gap-2 rounded-xl px-2.5 py-1.5 border backdrop-blur-sm transition-colors max-w-full min-w-0 ${
           isTurn
             ? 'bg-[#291E15]/95 border-amber-400/75 shadow-[0_0_16px_rgba(245,158,11,0.22)]'
             : 'bg-[#19130F]/88 border-amber-100/12'
-        } ${position === 'west' || position === 'east' ? 'flex-col text-center min-w-[92px]' : ''}`}
+        } ${position === 'west' || position === 'east' ? 'flex-col text-center min-w-[92px] max-w-[120px]' : ''}`}
       >
         <div className="min-w-0">
-          <div className="flex items-center justify-center gap-1">
+          <div className="flex items-center justify-center gap-1 min-w-0">
             <span className="text-xs font-semibold text-amber-50 truncate max-w-[96px]">
               {p.name}
             </span>
@@ -236,20 +325,58 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   const rivalTeam = viewerTeam === 0 ? 1 : 0;
 
   return (
-    <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-[#130E0B] text-amber-50">
+    <div className="relative flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-[#130E0B] text-amber-50">
       {/* Compact Match Sub-Bar (fits neatly below persistent AppBanner) */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-amber-100/8 bg-[#18120E] px-3 sm:px-5">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-amber-100/8 bg-[#18120E] px-2.5 sm:px-5">
+        <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
           <button
             type="button"
             onClick={onLeave}
-            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-100/12 px-2.5 text-xs font-medium text-amber-100/85 hover:bg-amber-100/8 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-100/12 px-2 sm:px-2.5 text-xs font-medium text-amber-100/85 hover:bg-amber-100/8 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Leave</span>
           </button>
 
-          <span className="hidden sm:inline text-xs text-amber-100/65 whitespace-nowrap">
+          {match.status === 'playing' && (
+            <button
+              type="button"
+              disabled={!isPaused && isMyPauseExhausted}
+              onClick={() => {
+                if (isPaused) {
+                  if (canResume) onResumeGame();
+                } else {
+                  onPauseGame();
+                }
+              }}
+              title={
+                isMyPauseExhausted
+                  ? 'You have used all 5 minutes of your pause time'
+                  : isOnline && myOnlinePauseBudgetMs !== null
+                  ? `Pause game (${formatPauseClock(myOnlinePauseBudgetMs)} remaining)`
+                  : 'Pause game'
+              }
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2 sm:px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                isPaused
+                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                  : 'border-amber-100/12 text-amber-100/85 hover:bg-amber-100/8'
+              }`}
+            >
+              {isPaused ? (
+                <Play className="h-3.5 w-3.5" />
+              ) : (
+                <Pause className="h-3.5 w-3.5" />
+              )}
+              <span>{isPaused ? 'Paused' : 'Pause'}</span>
+              {isOnline && myOnlinePauseBudgetMs !== null && !isPaused && (
+                <span className="hidden xs:inline sm:inline font-mono text-[11px] tabular-nums text-amber-300/90">
+                  {formatPauseClock(myOnlinePauseBudgetMs)}
+                </span>
+              )}
+            </button>
+          )}
+
+          <span className="hidden md:inline text-xs text-amber-100/65 whitespace-nowrap">
             {ruleLabel} · R{match.roundNumber} · To {match.targetScore}
           </span>
 
@@ -339,12 +466,20 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
             />
 
             {/* Compact mobile side seat indicators */}
-            <div className="sm:hidden pointer-events-none absolute top-3 right-3 z-10 flex flex-col items-end gap-1 rounded-lg bg-[#140E0A]/75 px-2.5 py-1 text-[10px] font-medium text-amber-100/90 backdrop-blur-xs">
-              <span className={match.currentTurn === westSeat ? 'text-amber-300 font-bold' : ''}>
+            <div className="sm:hidden pointer-events-none absolute top-3 right-3 z-10 flex flex-col items-end gap-1 rounded-lg bg-[#140E0A]/75 px-2.5 py-1 text-[10px] font-medium text-amber-100/90 backdrop-blur-xs max-w-[150px]">
+              <span
+                className={`max-w-full truncate ${
+                  match.currentTurn === westSeat ? 'text-amber-300 font-bold' : ''
+                }`}
+              >
                 {match.players[westSeat].name}: {match.handCounts[westSeat]}
                 {match.ruleMode !== 'partner' ? ` (${match.playerScores[westSeat]})` : ''}
               </span>
-              <span className={match.currentTurn === eastSeat ? 'text-amber-300 font-bold' : ''}>
+              <span
+                className={`max-w-full truncate ${
+                  match.currentTurn === eastSeat ? 'text-amber-300 font-bold' : ''
+                }`}
+              >
                 {match.players[eastSeat].name}: {match.handCounts[eastSeat]}
                 {match.ruleMode !== 'partner' ? ` (${match.playerScores[eastSeat]})` : ''}
               </span>
@@ -368,6 +503,34 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
       {/* Bottom Dock: Player Rack & Mobile-First Thumb Controls */}
       <section className="relative shrink-0 border-t border-amber-100/10 bg-[#18120E] px-2.5 sm:px-6 pt-2.5 pb-3">
+        {/* Live 15-Second Turn Countdown Bar */}
+        {timerSeconds !== null && match.status === 'playing' && privacyLockedForSeat === null && (
+          <div
+            className="absolute top-0 left-0 right-0 h-[3px] bg-amber-100/8 overflow-hidden"
+            aria-hidden="true"
+          >
+            <svg
+              viewBox="0 0 100 3"
+              preserveAspectRatio="none"
+              className="block h-full w-full"
+            >
+              <rect
+                x="0"
+                y="0"
+                width={timerProgressPct}
+                height="3"
+                className={
+                  isTimerUrgent
+                    ? 'fill-red-500'
+                    : timerSeconds <= 8
+                    ? 'fill-amber-400'
+                    : 'fill-emerald-500'
+                }
+              />
+            </svg>
+          </div>
+        )}
+
         {/* Dual-End Choice Prompt Banner */}
         {isMyTurn && selectedTile && playableEndsForSelected.length === 2 && (
           <div className="mb-2 flex flex-wrap items-center justify-center gap-2 text-xs">
@@ -420,7 +583,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
           </div>
         ) : (
           <div className="mx-auto flex max-w-6xl flex-col lg:flex-row items-center justify-between gap-2.5">
-            {/* Turn Prompt + Mobile Pass CTA */}
+            {/* Turn Prompt + 15s Timer + Mobile Pass CTA */}
             <div className="flex w-full lg:w-auto items-center justify-between lg:justify-start gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -444,16 +607,36 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                 </p>
               </div>
 
-              {mustPass && (
-                <button
-                  type="button"
-                  onClick={onPassTurn}
-                  className="lg:hidden inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-bold text-white hover:bg-red-500 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <Hand className="h-3.5 w-3.5" />
-                  Knock & Pass
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {timerSeconds !== null && match.status === 'playing' && (
+                  <div
+                    role="timer"
+                    aria-live="off"
+                    aria-label={`${timerSeconds} seconds remaining to play`}
+                    className={`inline-flex items-center gap-1.5 font-mono text-xs sm:text-sm font-bold tabular-nums whitespace-nowrap ${
+                      isTimerUrgent
+                        ? 'text-red-400'
+                        : isMyTurn
+                        ? 'text-amber-300'
+                        : 'text-amber-100/70'
+                    }`}
+                  >
+                    <Clock className="h-3.5 w-3.5 shrink-0" />
+                    <span>{timerSeconds}s</span>
+                  </div>
+                )}
+
+                {mustPass && (
+                  <button
+                    type="button"
+                    onClick={onPassTurn}
+                    className="lg:hidden inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-bold text-white hover:bg-red-500 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Hand className="h-3.5 w-3.5" />
+                    Knock & Pass
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Responsive Domino Hand Rack — fits 7 bones cleanly on 375px mobile */}
@@ -559,6 +742,114 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
           </div>
         )}
       </section>
+
+      {/* Quiet table error toast (e.g., online pause budget exhausted) */}
+      {tableError && !isPaused && (
+        <div
+          role="alert"
+          className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-30 max-w-[92%] rounded-xl border border-red-500/35 bg-red-950/90 px-4 py-2 text-xs font-medium text-red-100 shadow-xl backdrop-blur-sm"
+        >
+          {tableError}
+        </div>
+      )}
+
+      {/* Pause Overlay (Indefinite for Solo/Pass & Play; 5-Minute Per-Player Countdown for Online) */}
+      {isPaused && match.status === 'playing' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Game paused"
+          className="absolute inset-0 z-40 flex items-center justify-center bg-[#0E0A08]/82 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-amber-300/25 bg-[#1B1410] p-6 text-center shadow-2xl space-y-4">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/30 bg-amber-500/15 text-amber-300">
+              <Pause className="h-6 w-6" />
+            </div>
+
+            <div>
+              <h2 className="font-display text-2xl font-bold text-amber-50">
+                Game Paused
+              </h2>
+              <p className="mt-1 text-xs leading-relaxed text-amber-100/70">
+                {isOnline
+                  ? `Paused by ${pauseState?.pausedByName ?? 'Player'}`
+                  : 'Paused indefinitely — take your time and resume whenever you are ready.'}
+              </p>
+            </div>
+
+            {isOnline && pauseRemainingMs !== null && (
+              <div className="rounded-xl border border-amber-100/10 bg-[#130E0B] p-4 space-y-2.5">
+                <div className="text-[11px] font-medium text-amber-100/60">
+                  {pauseState?.pausedByName ?? 'Player'}’s Pause Time Remaining
+                </div>
+                <div
+                  role="timer"
+                  aria-live="off"
+                  className={`font-mono text-3xl font-bold tabular-nums ${
+                    pauseRemainingMs <= 30_000 ? 'text-red-400' : 'text-amber-300'
+                  }`}
+                >
+                  {formatPauseClock(pauseRemainingMs)}
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-amber-100/10">
+                  <svg
+                    viewBox="0 0 100 6"
+                    preserveAspectRatio="none"
+                    className="block h-full w-full"
+                  >
+                    <rect
+                      x="0"
+                      y="0"
+                      width={pauseProgressPct}
+                      height="6"
+                      className={
+                        pauseRemainingMs <= 30_000 ? 'fill-red-500' : 'fill-amber-400'
+                      }
+                    />
+                  </svg>
+                </div>
+                <p className="text-[11px] text-amber-100/55">
+                  Game automatically resumes when the pause timer runs out.
+                </p>
+                {myOnlinePauseBudgetMs !== null &&
+                  pauseState?.pausedBySeat !== viewerSeat && (
+                    <p className="pt-1 border-t border-amber-100/8 text-[11px] text-amber-100/65">
+                      Your pause time left:{' '}
+                      <span className="font-mono font-semibold tabular-nums text-amber-200">
+                        {formatPauseClock(myOnlinePauseBudgetMs)}
+                      </span>
+                    </p>
+                  )}
+              </div>
+            )}
+
+            <div className="space-y-2.5 pt-1">
+              {canResume ? (
+                <button
+                  type="button"
+                  onClick={onResumeGame}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>Resume Game</span>
+                </button>
+              ) : (
+                <p className="py-2 text-xs font-medium text-amber-300/85">
+                  Waiting for {pauseState?.pausedByName ?? 'player'} to resume...
+                </p>
+              )}
+
+              <button
+                type="button"
+                onClick={onLeave}
+                className="min-h-[44px] w-full rounded-xl border border-amber-100/15 px-4 py-2.5 text-xs font-semibold text-amber-100/80 transition-colors hover:bg-amber-100/8 hover:text-amber-50 cursor-pointer"
+              >
+                Leave Table
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Round Over / Match Over / Six-Love / Bruk-up Modal */}
       {match.roundSummary && (match.status === 'round-over' || match.status === 'match-over') && (

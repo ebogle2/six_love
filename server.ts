@@ -16,12 +16,17 @@ import {
   startNewRound,
   toPublicMatchView,
 } from './src/shared/dominoEngine.ts';
-import { JAMAICAN_CALLS } from './src/shared/dominoTypes.ts';
+import {
+  JAMAICAN_CALLS,
+  ONLINE_PAUSE_BUDGET_MS,
+  TURN_TIMER_MS,
+} from './src/shared/dominoTypes.ts';
 import type {
   BoardEnd,
   GameRuleMode,
   MatchState,
   OnlineRoomSummary,
+  PauseStateView,
   SeatPlayer,
   SlamIntensity,
   TableEmote,
@@ -148,6 +153,14 @@ interface OnlineRoom {
   slots: LobbySlot[];
   match: MatchState | null;
   botTimer: ReturnType<typeof setTimeout> | null;
+  turnTimer: ReturnType<typeof setTimeout> | null;
+  turnDeadlineMs: number | null;
+  isPaused: boolean;
+  pausedBySeat: number | null;
+  pausedAtMs: number | null;
+  pausedTurnRemainingMs: number | null;
+  pauseBudgetsMs: [number, number, number, number];
+  pauseTimer: ReturnType<typeof setTimeout> | null;
   lastActivity: number;
 }
 
@@ -248,80 +261,302 @@ function broadcastRoomState(
         isHost: s.uid !== null && s.uid === room.hostUid,
       })),
       match: room.match ? toPublicMatchView(room.match, viewerSeat) : null,
+      turnRemainingMs:
+        room.match && room.match.status === 'playing'
+          ? room.isPaused
+            ? room.pausedTurnRemainingMs
+            : room.turnDeadlineMs !== null
+            ? Math.max(0, room.turnDeadlineMs - Date.now())
+            : null
+          : null,
+      pauseState: room.match ? buildPauseStateView(room) : null,
       event: eventPayload ?? null,
     });
   }
 }
 
-function clearBotTimer(room: OnlineRoom): void {
+function clearPauseTimer(room: OnlineRoom): void {
+  if (room.pauseTimer) {
+    clearTimeout(room.pauseTimer);
+    room.pauseTimer = null;
+  }
+}
+
+function getLivePauseBudgetsMs(room: OnlineRoom): [number, number, number, number] {
+  const copy: [number, number, number, number] = [...room.pauseBudgetsMs] as [
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (room.isPaused && room.pausedBySeat !== null && room.pausedAtMs !== null) {
+    const elapsed = Math.max(0, Date.now() - room.pausedAtMs);
+    copy[room.pausedBySeat] = Math.max(0, copy[room.pausedBySeat] - elapsed);
+  }
+  return copy;
+}
+
+function buildPauseStateView(room: OnlineRoom): PauseStateView {
+  const budgets = getLivePauseBudgetsMs(room);
+  const pauserName =
+    room.isPaused && room.pausedBySeat !== null
+      ? room.match?.players[room.pausedBySeat]?.name ??
+        room.slots[room.pausedBySeat]?.name ??
+        'Player'
+      : null;
+
+  return {
+    isPaused: room.isPaused,
+    pausedBySeat: room.isPaused ? room.pausedBySeat : null,
+    pausedByName: pauserName,
+    pauseBudgetsMs: budgets,
+    activePauseRemainingMs:
+      room.isPaused && room.pausedBySeat !== null ? budgets[room.pausedBySeat] : null,
+  };
+}
+
+function resetPauseStateForMatch(room: OnlineRoom): void {
+  clearPauseTimer(room);
+  room.isPaused = false;
+  room.pausedBySeat = null;
+  room.pausedAtMs = null;
+  room.pausedTurnRemainingMs = null;
+  room.pauseBudgetsMs = [
+    ONLINE_PAUSE_BUDGET_MS,
+    ONLINE_PAUSE_BUDGET_MS,
+    ONLINE_PAUSE_BUDGET_MS,
+    ONLINE_PAUSE_BUDGET_MS,
+  ];
+}
+
+function pauseOnlineRoom(
+  room: OnlineRoom,
+  seat: number
+): { ok: true } | { ok: false; error: string } {
+  if (!room.match || room.match.status !== 'playing') {
+    return { ok: false, error: 'You can only pause during active play.' };
+  }
+  if (room.isPaused) {
+    return { ok: false, error: 'The game is already paused.' };
+  }
+  const budgetLeft = room.pauseBudgetsMs[seat] ?? 0;
+  if (budgetLeft <= 0) {
+    return {
+      ok: false,
+      error: 'You have used all 5 minutes of your pause time for this match.',
+    };
+  }
+
+  const remainingTurn =
+    room.turnDeadlineMs !== null ? Math.max(1000, room.turnDeadlineMs - Date.now()) : null;
+  clearTurnTimers(room);
+  clearPauseTimer(room);
+
+  room.isPaused = true;
+  room.pausedBySeat = seat;
+  room.pausedAtMs = Date.now();
+  room.pausedTurnRemainingMs = remainingTurn;
+
+  room.pauseTimer = setTimeout(() => {
+    room.pauseTimer = null;
+    resumeOnlineRoom(room, true);
+  }, budgetLeft);
+
+  broadcastRoomState(room);
+  return { ok: true };
+}
+
+function resumeOnlineRoom(room: OnlineRoom, autoExpired: boolean): void {
+  if (!room.isPaused) return;
+  clearPauseTimer(room);
+
+  const seat = room.pausedBySeat;
+  const startedAt = room.pausedAtMs;
+  if (seat !== null && startedAt !== null) {
+    const elapsed = Math.max(0, Date.now() - startedAt);
+    room.pauseBudgetsMs[seat] = autoExpired
+      ? 0
+      : Math.max(0, room.pauseBudgetsMs[seat] - elapsed);
+  }
+
+  const savedTurnMs = room.pausedTurnRemainingMs;
+  room.isPaused = false;
+  room.pausedBySeat = null;
+  room.pausedAtMs = null;
+  room.pausedTurnRemainingMs = null;
+
+  if (room.match && room.match.status === 'playing') {
+    if (autoExpired && seat !== null && room.match.lastAction) {
+      const pauserName = room.match.players[seat]?.name ?? 'Player';
+      room.match.lastAction = {
+        ...room.match.lastAction,
+        message: `${pauserName}'s pause timer ran out — game resumed`,
+      };
+    }
+    const activePlayer = room.match.players[room.match.currentTurn];
+    if (activePlayer && !activePlayer.isBot) {
+      room.turnDeadlineMs = Date.now() + (savedTurnMs ?? TURN_TIMER_MS);
+    } else {
+      room.turnDeadlineMs = null;
+    }
+    broadcastRoomState(room);
+    scheduleNextTurnTimer(room);
+  } else {
+    broadcastRoomState(room);
+  }
+}
+
+function clearTurnTimers(room: OnlineRoom): void {
   if (room.botTimer) {
     clearTimeout(room.botTimer);
     room.botTimer = null;
   }
+  if (room.turnTimer) {
+    clearTimeout(room.turnTimer);
+    room.turnTimer = null;
+  }
+  room.turnDeadlineMs = null;
 }
 
-function scheduleBotTurnIfNeeded(room: OnlineRoom): void {
-  clearBotTimer(room);
+function prepareTurnDeadline(room: OnlineRoom): void {
+  if (!room.match || room.match.status !== 'playing') {
+    room.turnDeadlineMs = null;
+    return;
+  }
+  const activePlayer = room.match.players[room.match.currentTurn];
+  if (activePlayer && !activePlayer.isBot) {
+    room.turnDeadlineMs = Date.now() + TURN_TIMER_MS;
+  } else {
+    room.turnDeadlineMs = null;
+  }
+}
+
+function executeAutoMoveForSeat(
+  room: OnlineRoom,
+  activeSeat: number,
+  isTimeoutAutoPlay: boolean
+): void {
   if (!room.match || room.match.status !== 'playing') return;
+  if (room.match.currentTurn !== activeSeat) return;
+
+  const activePlayer = room.match.players[activeSeat];
+  const decision = chooseAiMove(room.match, activeSeat);
+
+  if (decision.action === 'pass') {
+    const res = applyPassTurn(room.match, activeSeat);
+    if (!res.ok) return;
+    room.match = res.nextState;
+    if (isTimeoutAutoPlay && room.match.lastAction) {
+      room.match.lastAction = {
+        ...room.match.lastAction,
+        message: `Time up — ${activePlayer.name} auto-knocked (Pass)`,
+      };
+    }
+    const isOver = room.match.status === 'round-over' || room.match.status === 'match-over';
+    if (!isOver) {
+      prepareTurnDeadline(room);
+    } else {
+      room.turnDeadlineMs = null;
+    }
+    broadcastRoomState(room, {
+      eventType:
+        room.match.status === 'match-over'
+          ? 'match-over'
+          : room.match.status === 'round-over'
+          ? 'round-over'
+          : 'pass',
+      seat: activeSeat,
+      isSixLove: room.match.roundSummary?.isSixLove ?? false,
+    });
+    if (!isOver) {
+      scheduleNextTurnTimer(room);
+    } else {
+      clearTurnTimers(room);
+    }
+  } else {
+    const intensity: SlamIntensity = isTimeoutAutoPlay ? 'firm' : decision.slamIntensity;
+    const res = applyPlayTile(
+      room.match,
+      activeSeat,
+      decision.tileId,
+      decision.end,
+      intensity
+    );
+    if (!res.ok) return;
+    room.match = res.nextState;
+    if (isTimeoutAutoPlay && room.match.lastAction) {
+      const played = room.match.lastAction.tile;
+      room.match.lastAction = {
+        ...room.match.lastAction,
+        message: played
+          ? `Time up — ${activePlayer.name} auto-played [${played.a}|${played.b}]`
+          : `Time up — ${activePlayer.name} auto-played`,
+      };
+    }
+    const isOver = room.match.status === 'round-over' || room.match.status === 'match-over';
+    if (!isOver) {
+      prepareTurnDeadline(room);
+    } else {
+      room.turnDeadlineMs = null;
+    }
+    broadcastRoomState(room, {
+      eventType:
+        room.match.status === 'match-over'
+          ? 'match-over'
+          : room.match.status === 'round-over'
+          ? 'round-over'
+          : 'play',
+      slamIntensity: intensity,
+      seat: activeSeat,
+      isSixLove: room.match.roundSummary?.isSixLove ?? false,
+    });
+    if (!isOver) {
+      scheduleNextTurnTimer(room);
+    } else {
+      clearTurnTimers(room);
+    }
+  }
+}
+
+function scheduleNextTurnTimer(room: OnlineRoom): void {
+  if (room.botTimer) {
+    clearTimeout(room.botTimer);
+    room.botTimer = null;
+  }
+  if (room.turnTimer) {
+    clearTimeout(room.turnTimer);
+    room.turnTimer = null;
+  }
+
+  if (!room.match || room.match.status !== 'playing' || room.isPaused) {
+    if (!room.isPaused) room.turnDeadlineMs = null;
+    return;
+  }
 
   const activeSeat = room.match.currentTurn;
   const activePlayer = room.match.players[activeSeat];
-  if (!activePlayer || !activePlayer.isBot) return;
+  if (!activePlayer) return;
 
-  const delay = 720 + Math.floor(Math.random() * 420);
-  room.botTimer = setTimeout(() => {
-    room.botTimer = null;
-    if (!room.match || room.match.status !== 'playing') return;
-    if (room.match.currentTurn !== activeSeat) return;
-
-    const decision = chooseAiMove(room.match, activeSeat);
-    if (decision.action === 'pass') {
-      const res = applyPassTurn(room.match, activeSeat);
-      if (res.ok) {
-        room.match = res.nextState;
-        const isOver = room.match.status === 'round-over' || room.match.status === 'match-over';
-        broadcastRoomState(room, {
-          eventType:
-            room.match.status === 'match-over'
-              ? 'match-over'
-              : room.match.status === 'round-over'
-              ? 'round-over'
-              : 'pass',
-          seat: activeSeat,
-          isSixLove: room.match.roundSummary?.isSixLove ?? false,
-        });
-        if (!isOver) {
-          scheduleBotTurnIfNeeded(room);
-        }
-      }
-    } else {
-      const res = applyPlayTile(
-        room.match,
-        activeSeat,
-        decision.tileId,
-        decision.end,
-        decision.slamIntensity
-      );
-      if (res.ok) {
-        room.match = res.nextState;
-        const isOver = room.match.status === 'round-over' || room.match.status === 'match-over';
-        broadcastRoomState(room, {
-          eventType:
-            room.match.status === 'match-over'
-              ? 'match-over'
-              : room.match.status === 'round-over'
-              ? 'round-over'
-              : 'play',
-          slamIntensity: decision.slamIntensity,
-          seat: activeSeat,
-          isSixLove: room.match.roundSummary?.isSixLove ?? false,
-        });
-        if (!isOver) {
-          scheduleBotTurnIfNeeded(room);
-        }
-      }
+  if (activePlayer.isBot) {
+    room.turnDeadlineMs = null;
+    const delay = 720 + Math.floor(Math.random() * 420);
+    room.botTimer = setTimeout(() => {
+      room.botTimer = null;
+      executeAutoMoveForSeat(room, activeSeat, false);
+    }, delay);
+  } else {
+    const remainingMs =
+      room.turnDeadlineMs !== null
+        ? Math.max(0, room.turnDeadlineMs - Date.now())
+        : TURN_TIMER_MS;
+    if (room.turnDeadlineMs === null) {
+      room.turnDeadlineMs = Date.now() + remainingMs;
     }
-  }, delay);
+    room.turnTimer = setTimeout(() => {
+      room.turnTimer = null;
+      executeAutoMoveForSeat(room, activeSeat, true);
+    }, remainingMs);
+  }
 }
 
 function buildInitialSlots(hostUid: string, hostName: string): LobbySlot[] {
@@ -379,7 +614,8 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
 
   const remainingHumans = room.slots.filter((s) => s.uid !== null);
   if (remainingHumans.length === 0) {
-    clearBotTimer(room);
+    clearTurnTimers(room);
+    clearPauseTimer(room);
     rooms.delete(room.code);
     broadcastRoomList();
     return;
@@ -389,8 +625,18 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
     room.hostUid = remainingHumans[0].uid!;
   }
 
+  // If the player who paused leaves or disconnects, auto-resume so the table cannot hang
+  if (room.isPaused && slot && room.pausedBySeat === slot.seat) {
+    resumeOnlineRoom(room, false);
+    broadcastRoomList();
+    return;
+  }
+
+  if (room.match && room.match.status === 'playing' && room.match.players[room.match.currentTurn]?.isBot) {
+    room.turnDeadlineMs = null;
+  }
   broadcastRoomState(room);
-  scheduleBotTurnIfNeeded(room);
+  scheduleNextTurnTimer(room);
   broadcastRoomList();
 }
 
@@ -665,6 +911,19 @@ async function bootstrap(): Promise<void> {
           slots: buildInitialSlots(uid, playerName),
           match: null,
           botTimer: null,
+          turnTimer: null,
+          turnDeadlineMs: null,
+          isPaused: false,
+          pausedBySeat: null,
+          pausedAtMs: null,
+          pausedTurnRemainingMs: null,
+          pauseBudgetsMs: [
+            ONLINE_PAUSE_BUDGET_MS,
+            ONLINE_PAUSE_BUDGET_MS,
+            ONLINE_PAUSE_BUDGET_MS,
+            ONLINE_PAUSE_BUDGET_MS,
+          ],
+          pauseTimer: null,
           lastActivity: Date.now(),
         };
         rooms.set(code, room);
@@ -831,13 +1090,41 @@ async function bootstrap(): Promise<void> {
           players,
         });
 
+        clearTurnTimers(room);
+        resetPauseStateForMatch(room);
+        prepareTurnDeadline(room);
         broadcastRoomState(room, { eventType: 'round-start' });
         broadcastRoomList();
-        scheduleBotTurnIfNeeded(room);
+        scheduleNextTurnTimer(room);
+        return;
+      }
+
+      if (type === 'pause_game' && room.match) {
+        const res = pauseOnlineRoom(room, mySlot.seat);
+        if (!res.ok) {
+          safeSend(ws, { type: 'error', message: res.error });
+        }
+        return;
+      }
+
+      if (type === 'resume_game' && room.match) {
+        if (!room.isPaused) return;
+        if (room.pausedBySeat !== mySlot.seat && room.hostUid !== uid) {
+          safeSend(ws, {
+            type: 'error',
+            message: 'Only the player who paused or the table host can resume the game.',
+          });
+          return;
+        }
+        resumeOnlineRoom(room, false);
         return;
       }
 
       if (type === 'play_tile' && room.match) {
+        if (room.isPaused) {
+          safeSend(ws, { type: 'error', message: 'Game is paused. Resume to continue playing.' });
+          return;
+        }
         const tileId = typeof msg.tileId === 'string' ? msg.tileId.slice(0, 8) : '';
         const end: BoardEnd = msg.end === 'left' ? 'left' : 'right';
         const slamIntensity: SlamIntensity =
@@ -851,6 +1138,7 @@ async function bootstrap(): Promise<void> {
           return;
         }
 
+        clearTurnTimers(room);
         room.match = result.nextState;
         const eventType =
           room.match.status === 'match-over'
@@ -859,6 +1147,9 @@ async function bootstrap(): Promise<void> {
             ? 'round-over'
             : 'play';
 
+        if (room.match.status === 'playing') {
+          prepareTurnDeadline(room);
+        }
         broadcastRoomState(room, {
           eventType,
           slamIntensity,
@@ -866,18 +1157,23 @@ async function bootstrap(): Promise<void> {
           isSixLove: room.match.roundSummary?.isSixLove ?? false,
         });
         if (room.match.status === 'playing') {
-          scheduleBotTurnIfNeeded(room);
+          scheduleNextTurnTimer(room);
         }
         return;
       }
 
       if (type === 'pass_turn' && room.match) {
+        if (room.isPaused) {
+          safeSend(ws, { type: 'error', message: 'Game is paused. Resume to continue playing.' });
+          return;
+        }
         const result = applyPassTurn(room.match, mySlot.seat);
         if (!result.ok) {
           safeSend(ws, { type: 'error', message: result.error });
           return;
         }
 
+        clearTurnTimers(room);
         room.match = result.nextState;
         const eventType =
           room.match.status === 'match-over'
@@ -886,34 +1182,47 @@ async function bootstrap(): Promise<void> {
             ? 'round-over'
             : 'pass';
 
+        if (room.match.status === 'playing') {
+          prepareTurnDeadline(room);
+        }
         broadcastRoomState(room, {
           eventType,
           seat: mySlot.seat,
           isSixLove: room.match.roundSummary?.isSixLove ?? false,
         });
         if (room.match.status === 'playing') {
-          scheduleBotTurnIfNeeded(room);
+          scheduleNextTurnTimer(room);
         }
         return;
       }
 
       if (type === 'next_round' && room.match && room.match.status === 'round-over') {
+        clearTurnTimers(room);
+        clearPauseTimer(room);
+        room.isPaused = false;
+        room.pausedBySeat = null;
+        room.pausedAtMs = null;
+        room.pausedTurnRemainingMs = null;
         const starter = getNextRoundStarterSeat(room.match);
         room.match = startNewRound(room.match, starter);
+        prepareTurnDeadline(room);
         broadcastRoomState(room, { eventType: 'round-start' });
-        scheduleBotTurnIfNeeded(room);
+        scheduleNextTurnTimer(room);
         return;
       }
 
       if (type === 'rematch' && room.match && room.match.status === 'match-over') {
+        clearTurnTimers(room);
+        resetPauseStateForMatch(room);
         room.match = createMatchState({
           id: room.code,
           ruleMode: room.ruleMode,
           targetScore: room.targetScore,
           players: room.match.players,
         });
+        prepareTurnDeadline(room);
         broadcastRoomState(room, { eventType: 'round-start' });
-        scheduleBotTurnIfNeeded(room);
+        scheduleNextTurnTimer(room);
         return;
       }
 
@@ -974,7 +1283,8 @@ async function bootstrap(): Promise<void> {
     let removed = false;
     for (const [code, room] of rooms.entries()) {
       if (room.lastActivity < cutoff && getRoomSockets(code).length === 0) {
-        clearBotTimer(room);
+        clearTurnTimers(room);
+        clearPauseTimer(room);
         rooms.delete(code);
         removed = true;
       }
