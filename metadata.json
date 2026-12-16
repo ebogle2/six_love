@@ -1,0 +1,6 @@
+{
+  "name": "Six-Love: Jamaican Dominoes",
+  "description": "Authentic Jamaican dominoes tabletop game with Partner 2v2 and Cut-Throat modes, local pass-and-play, smart yard AI, real-time online multiplayer rooms, and tactile wood-and-bone sound effects.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

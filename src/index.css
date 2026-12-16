@@ -1,0 +1,104 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+  }
+}
+
+@keyframes tableSlamShake {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-3px, 3px, 0);
+  }
+  45% {
+    transform: translate3d(3px, -2px, 0);
+  }
+  70% {
+    transform: translate3d(-1.5px, 1.5px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tileDropSlam {
+  0% {
+    transform: scale(1.24) translateY(-10px);
+    opacity: 0.7;
+  }
+  65% {
+    transform: scale(0.96) translateY(1px);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) translateY(0);
+    opacity: 1;
+  }
+}
+
+@keyframes impactRipple {
+  0% {
+    transform: translate(-50%, -50%) scale(0.35);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(2.4);
+    opacity: 0;
+  }
+}
+
+@keyframes shoutFloat {
+  0% {
+    transform: translate(-50%, 8px) scale(0.92);
+    opacity: 0;
+  }
+  16% {
+    transform: translate(-50%, 0px) scale(1);
+    opacity: 1;
+  }
+  82% {
+    transform: translate(-50%, -4px) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -14px) scale(0.96);
+    opacity: 0;
+  }
+}
+
+.animate-table-slam {
+  animation: tableSlamShake 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-tile-slam {
+  animation: tileDropSlam 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-impact-ripple {
+  animation: impactRipple 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-shout-float {
+  animation: shoutFloat 1900ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-table-slam,
+  .animate-tile-slam,
+  .animate-impact-ripple,
+  .animate-shout-float {
+    animation: none !important;
+  }
+}
