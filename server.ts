@@ -1,8 +1,11 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { getApp, getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import {
   DEFAULT_BOT_PERSONAS,
   applyPassTurn,
@@ -27,16 +30,108 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// Initialize Firebase Admin SDK with projectId only for stateless ID token verification (no IAM needed)
+function initFirebaseAdminAuth() {
+  const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
+  const raw = fs.readFileSync(configPath, 'utf8');
+  const parsed = JSON.parse(raw) as { projectId?: string };
+  const projectId = parsed.projectId;
+  if (!projectId || projectId === 'remixed-project-id') {
+    throw new Error('Firebase projectId is missing in firebase-applet-config.json.');
+  }
+  const adminApp = getApps().length ? getApp() : initializeApp({ projectId });
+  return getAuth(adminApp);
+}
+
+const adminAuth = initFirebaseAdminAuth();
+
+// --- Sliding-Window Rate Limiter ---
+class SlidingWindowLimiter {
+  private buckets = new Map<string, number[]>();
+
+  public check(key: string, maxCount: number, windowMs: number): { allowed: boolean; retryAfterSec: number } {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const timestamps = (this.buckets.get(key) ?? []).filter((t) => t > cutoff);
+    if (timestamps.length >= maxCount) {
+      const oldest = timestamps[0] ?? now;
+      const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+      this.buckets.set(key, timestamps);
+      return { allowed: false, retryAfterSec };
+    }
+    timestamps.push(now);
+    this.buckets.set(key, timestamps);
+    return { allowed: true, retryAfterSec: 0 };
+  }
+
+  public prune(maxWindowMs: number): void {
+    const cutoff = Date.now() - maxWindowMs;
+    for (const [key, list] of this.buckets.entries()) {
+      const kept = list.filter((t) => t > cutoff);
+      if (kept.length === 0) {
+        this.buckets.delete(key);
+      } else {
+        this.buckets.set(key, kept);
+      }
+    }
+  }
+}
+
+const httpApiLimiter = new SlidingWindowLimiter();
+const wsUpgradeLimiter = new SlidingWindowLimiter();
+const wsAuthLimiter = new SlidingWindowLimiter();
+const roomCreateLimiter = new SlidingWindowLimiter();
+
+const MAX_ACTIVE_ROOMS = 200;
+const MAX_CONCURRENT_WS_PER_IP = 6;
+const WS_MAX_PAYLOAD_BYTES = 8 * 1024; // 8 KiB max frame size
+const WS_MSG_LIMIT_COUNT = 25;
+const WS_MSG_LIMIT_WINDOW_MS = 10_000;
+const WS_EMOTE_COOLDOWN_MS = 2_000;
+const WS_MAX_STRIKES = 5;
+
+const ipConnectionCounts = new Map<string, number>();
+
+function getClientIp(req: http.IncomingMessage): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  if (typeof forwarded === 'string' && forwarded.trim().length > 0) {
+    return forwarded.split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function isOriginAllowed(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser / same-origin clients without Origin header
+  const forwardedHost = req.headers['x-forwarded-host'];
+  const hostHeader =
+    (typeof forwardedHost === 'string' ? forwardedHost.split(',')[0].trim() : null) ||
+    req.headers.host ||
+    '';
+  if (!hostHeader) return false;
+  try {
+    const originHost = new URL(origin).host;
+    return originHost === hostHeader || originHost.startsWith('localhost:') || originHost.startsWith('127.0.0.1:');
+  } catch {
+    return false;
+  }
+}
+
 interface ClientConnection {
   ws: WebSocket;
-  sessionId: string;
+  ip: string;
+  isAlive: boolean;
+  authenticatedUid: string | null;
   roomCode: string | null;
   playerName: string;
+  msgTimestamps: number[];
+  lastEmoteAt: number;
+  rateLimitStrikes: number;
 }
 
 interface LobbySlot {
   seat: number;
-  sessionId: string | null;
+  uid: string | null;
   name: string;
   isBot: boolean;
   botStyle?: 'slammer' | 'counter' | 'strategist';
@@ -45,7 +140,7 @@ interface LobbySlot {
 
 interface OnlineRoom {
   code: string;
-  hostSessionId: string;
+  hostUid: string;
   ruleMode: GameRuleMode;
   targetScore: 6 | 3;
   isPublic: boolean;
@@ -92,9 +187,9 @@ function getPublicRoomSummaries(): OnlineRoomSummary[] {
   const summaries: OnlineRoomSummary[] = [];
   for (const room of rooms.values()) {
     if (!room.isPublic) continue;
-    const humanCount = room.slots.filter((s) => s.sessionId !== null).length;
+    const humanCount = room.slots.filter((s) => s.uid !== null).length;
     if (humanCount === 0) continue;
-    const hostSlot = room.slots.find((s) => s.sessionId === room.hostSessionId);
+    const hostSlot = room.slots.find((s) => s.uid === room.hostUid);
     summaries.push({
       code: room.code,
       hostName: hostSlot?.name ?? 'Yard Host',
@@ -130,13 +225,15 @@ function broadcastRoomState(
   room.lastActivity = Date.now();
   const roomConns = getRoomSockets(room.code);
   for (const conn of roomConns) {
-    const slot = room.slots.find((s) => s.sessionId === conn.sessionId);
+    const slot = conn.authenticatedUid
+      ? room.slots.find((s) => s.uid === conn.authenticatedUid)
+      : undefined;
     const viewerSeat = slot ? slot.seat : -1;
     safeSend(conn.ws, {
       type: 'room_state',
       code: room.code,
       seat: viewerSeat,
-      isHost: room.hostSessionId === conn.sessionId,
+      isHost: conn.authenticatedUid !== null && room.hostUid === conn.authenticatedUid,
       ruleMode: room.ruleMode,
       targetScore: room.targetScore,
       isPublic: room.isPublic,
@@ -147,8 +244,8 @@ function broadcastRoomState(
         isBot: s.isBot,
         botStyle: s.botStyle,
         connected: s.connected,
-        occupied: s.sessionId !== null,
-        isHost: s.sessionId !== null && s.sessionId === room.hostSessionId,
+        occupied: s.uid !== null,
+        isHost: s.uid !== null && s.uid === room.hostUid,
       })),
       match: room.match ? toPublicMatchView(room.match, viewerSeat) : null,
       event: eventPayload ?? null,
@@ -227,34 +324,36 @@ function scheduleBotTurnIfNeeded(room: OnlineRoom): void {
   }, delay);
 }
 
-function buildInitialSlots(hostSessionId: string, hostName: string): LobbySlot[] {
+function buildInitialSlots(hostUid: string, hostName: string): LobbySlot[] {
   return [
     {
       seat: 0,
-      sessionId: hostSessionId,
+      uid: hostUid,
       name: hostName,
       isBot: false,
       connected: true,
     },
-    { seat: 1, sessionId: null, name: 'Open Seat', isBot: false, connected: false },
-    { seat: 2, sessionId: null, name: 'Open Seat', isBot: false, connected: false },
-    { seat: 3, sessionId: null, name: 'Open Seat', isBot: false, connected: false },
+    { seat: 1, uid: null, name: 'Open Seat', isBot: false, connected: false },
+    { seat: 2, uid: null, name: 'Open Seat', isBot: false, connected: false },
+    { seat: 3, uid: null, name: 'Open Seat', isBot: false, connected: false },
   ];
 }
 
 function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void {
-  if (!conn.roomCode) return;
+  if (!conn.roomCode || !conn.authenticatedUid) {
+    conn.roomCode = null;
+    return;
+  }
   const room = rooms.get(conn.roomCode);
   conn.roomCode = null;
   if (!room) return;
 
-  const slot = room.slots.find((s) => s.sessionId === conn.sessionId);
+  const slot = room.slots.find((s) => s.uid === conn.authenticatedUid);
   if (slot) {
     if (!room.match || explicitLeave) {
-      slot.sessionId = null;
+      slot.uid = null;
       slot.connected = false;
       if (room.match) {
-        // Convert departed seat into an AI bot mid-match so others can keep playing
         const fallbackBot = DEFAULT_BOT_PERSONAS[slot.seat % DEFAULT_BOT_PERSONAS.length];
         slot.isBot = true;
         slot.name = `${slot.name} (AI)`;
@@ -271,7 +370,6 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
         slot.isBot = false;
       }
     } else {
-      // Transient disconnect during match — keep seat reserved for reconnect
       slot.connected = false;
       if (room.match.players[slot.seat]) {
         room.match.players[slot.seat].connected = false;
@@ -279,8 +377,7 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
     }
   }
 
-  // Reassign host if host left
-  const remainingHumans = room.slots.filter((s) => s.sessionId !== null);
+  const remainingHumans = room.slots.filter((s) => s.uid !== null);
   if (remainingHumans.length === 0) {
     clearBotTimer(room);
     rooms.delete(room.code);
@@ -288,8 +385,8 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
     return;
   }
 
-  if (room.hostSessionId === conn.sessionId) {
-    room.hostSessionId = remainingHumans[0].sessionId!;
+  if (room.hostUid === conn.authenticatedUid) {
+    room.hostUid = remainingHumans[0].uid!;
   }
 
   broadcastRoomState(room);
@@ -299,13 +396,50 @@ function leaveCurrentRoom(conn: ClientConnection, explicitLeave: boolean): void 
 
 function sanitizeName(raw: unknown, fallback: string): string {
   if (typeof raw !== 'string') return fallback;
-  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 18);
+  const cleaned = raw.trim().replace(/\s+/g, ' ').slice(0, 24);
   return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function checkWsMessageRateLimit(conn: ClientConnection): boolean {
+  const now = Date.now();
+  const cutoff = now - WS_MSG_LIMIT_WINDOW_MS;
+  conn.msgTimestamps = conn.msgTimestamps.filter((t) => t > cutoff);
+  if (conn.msgTimestamps.length >= WS_MSG_LIMIT_COUNT) {
+    conn.rateLimitStrikes++;
+    if (conn.rateLimitStrikes >= WS_MAX_STRIKES) {
+      safeSend(conn.ws, {
+        type: 'error',
+        message: 'Disconnected due to repeated rate limit violations.',
+      });
+      conn.ws.close(1008, 'Rate limit exceeded');
+    } else {
+      safeSend(conn.ws, {
+        type: 'error',
+        message: 'Too many requests. Please slow down briefly.',
+      });
+    }
+    return false;
+  }
+  conn.msgTimestamps.push(now);
+  return true;
 }
 
 async function bootstrap(): Promise<void> {
   const app = express();
-  app.use(express.json());
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '16kb' }));
+
+  // HTTP API Rate Limiting (60 requests / minute / IP)
+  app.use('/api', (req, res, next) => {
+    const ip = getClientIp(req);
+    const check = httpApiLimiter.check(ip, 60, 60_000);
+    if (!check.allowed) {
+      res.setHeader('Retry-After', String(check.retryAfterSec));
+      res.status(429).json({ error: 'Too many requests. Please try again shortly.' });
+      return;
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, activeRooms: rooms.size });
@@ -338,30 +472,78 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
+  });
 
   server.on('upgrade', (request, socket, head) => {
     const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
-    if (pathname === '/ws') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
+    if (pathname !== '/ws') {
+      return;
     }
+
+    // Cross-Site WebSocket Hijacking protection
+    if (!isOriginAllowed(request)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ip = getClientIp(request);
+
+    // Handshake rate limit (20 upgrades / minute / IP)
+    const upgradeCheck = wsUpgradeLimiter.check(ip, 20, 60_000);
+    if (!upgradeCheck.allowed) {
+      socket.write(
+        `HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeCheck.retryAfterSec}\r\nConnection: close\r\n\r\n`
+      );
+      socket.destroy();
+      return;
+    }
+
+    // Per-IP concurrent connection cap
+    const currentCount = ipConnectionCounts.get(ip) ?? 0;
+    if (currentCount >= MAX_CONCURRENT_WS_PER_IP) {
+      socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
   });
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    const ip = getClientIp(req);
+    ipConnectionCounts.set(ip, (ipConnectionCounts.get(ip) ?? 0) + 1);
+
     const conn: ClientConnection = {
       ws,
-      sessionId: `anon-${Math.random().toString(36).slice(2, 10)}`,
+      ip,
+      isAlive: true,
+      authenticatedUid: null,
       roomCode: null,
       playerName: 'Yard Player',
+      msgTimestamps: [],
+      lastEmoteAt: 0,
+      rateLimitStrikes: 0,
     };
     connections.add(conn);
 
-    // Send initial public rooms list
+    ws.on('pong', () => {
+      conn.isAlive = true;
+    });
+
+    // Public room list can be browsed immediately
     safeSend(ws, { type: 'rooms_list', rooms: getPublicRoomSummaries() });
 
-    ws.on('message', (rawData) => {
+    ws.on('message', async (rawData) => {
+      if (!checkWsMessageRateLimit(conn)) {
+        return;
+      }
+
       let msg: Record<string, unknown>;
       try {
         msg = JSON.parse(String(rawData));
@@ -370,9 +552,54 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
+      if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+        safeSend(ws, { type: 'error', message: 'Invalid message structure.' });
+        return;
+      }
+
       const type = msg.type;
-      if (typeof msg.sessionId === 'string' && msg.sessionId.trim().length > 0) {
-        conn.sessionId = msg.sessionId.trim().slice(0, 48);
+
+      // Authenticate connection using Firebase ID token (verified cryptographically via Admin SDK)
+      if (type === 'auth') {
+        const authRate = wsAuthLimiter.check(conn.ip, 10, 60_000);
+        if (!authRate.allowed) {
+          safeSend(ws, {
+            type: 'auth_error',
+            message: 'Too many authentication attempts. Please wait a moment.',
+          });
+          return;
+        }
+
+        const idToken = typeof msg.idToken === 'string' ? msg.idToken.trim() : '';
+        if (!idToken || idToken.length > 4096) {
+          conn.authenticatedUid = null;
+          safeSend(ws, {
+            type: 'auth_error',
+            message: 'A valid Google sign-in token is required for online multiplayer.',
+          });
+          return;
+        }
+
+        try {
+          const decoded = await adminAuth.verifyIdToken(idToken);
+          if (!decoded.email_verified) {
+            conn.authenticatedUid = null;
+            safeSend(ws, {
+              type: 'auth_error',
+              message: 'Please verify your email address before joining online tables.',
+            });
+            return;
+          }
+          conn.authenticatedUid = decoded.uid;
+          safeSend(ws, { type: 'auth_ok', uid: decoded.uid });
+        } catch {
+          conn.authenticatedUid = null;
+          safeSend(ws, {
+            type: 'auth_error',
+            message: 'Session verification failed. Please sign in again.',
+          });
+        }
+        return;
       }
 
       if (type === 'list_rooms') {
@@ -380,7 +607,42 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
+      if (type === 'leave_room') {
+        leaveCurrentRoom(conn, true);
+        safeSend(ws, { type: 'left_room' });
+        safeSend(ws, { type: 'rooms_list', rooms: getPublicRoomSummaries() });
+        return;
+      }
+
+      // All room creation, joining, and gameplay actions require a verified Firebase ID token
+      if (!conn.authenticatedUid) {
+        safeSend(ws, {
+          type: 'error',
+          message: 'Sign in with Google to create or join online multiplayer tables.',
+        });
+        return;
+      }
+
+      const uid = conn.authenticatedUid;
+
       if (type === 'create_room') {
+        if (rooms.size >= MAX_ACTIVE_ROOMS) {
+          safeSend(ws, {
+            type: 'error',
+            message: 'The online lounge is currently full. Please join an open table or try again shortly.',
+          });
+          return;
+        }
+
+        const createCheck = roomCreateLimiter.check(uid, 3, 5 * 60_000);
+        if (!createCheck.allowed) {
+          safeSend(ws, {
+            type: 'error',
+            message: `Room creation limit reached. Try again in ${createCheck.retryAfterSec}s.`,
+          });
+          return;
+        }
+
         leaveCurrentRoom(conn, true);
         const playerName = sanitizeName(msg.playerName, 'Player 1');
         conn.playerName = playerName;
@@ -395,12 +657,12 @@ async function bootstrap(): Promise<void> {
         const code = generateRoomCode();
         const room: OnlineRoom = {
           code,
-          hostSessionId: conn.sessionId,
+          hostUid: uid,
           ruleMode,
           targetScore,
           isPublic,
           fillWithBots,
-          slots: buildInitialSlots(conn.sessionId, playerName),
+          slots: buildInitialSlots(uid, playerName),
           match: null,
           botTimer: null,
           lastActivity: Date.now(),
@@ -413,7 +675,7 @@ async function bootstrap(): Promise<void> {
       }
 
       if (type === 'join_room') {
-        const rawCode = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
+        const rawCode = typeof msg.code === 'string' ? msg.code.trim().toUpperCase().slice(0, 8) : '';
         const room = rooms.get(rawCode);
         if (!room) {
           safeSend(ws, { type: 'error', message: `Table "${rawCode}" was not found.` });
@@ -423,8 +685,8 @@ async function bootstrap(): Promise<void> {
         const playerName = sanitizeName(msg.playerName, 'Yard Guest');
         conn.playerName = playerName;
 
-        // Check if reconnecting to existing seat
-        const existingSlot = room.slots.find((s) => s.sessionId === conn.sessionId);
+        // Reconnect to existing seat cryptographically bound to verified UID
+        const existingSlot = room.slots.find((s) => s.uid === uid);
         if (existingSlot) {
           if (conn.roomCode && conn.roomCode !== room.code) {
             leaveCurrentRoom(conn, true);
@@ -446,14 +708,14 @@ async function bootstrap(): Promise<void> {
           return;
         }
 
-        const openSlot = room.slots.find((s) => s.sessionId === null);
+        const openSlot = room.slots.find((s) => s.uid === null);
         if (!openSlot) {
           safeSend(ws, { type: 'error', message: 'That table already has 4 players.' });
           return;
         }
 
         leaveCurrentRoom(conn, true);
-        openSlot.sessionId = conn.sessionId;
+        openSlot.uid = uid;
         openSlot.name = playerName;
         openSlot.isBot = false;
         openSlot.connected = true;
@@ -461,13 +723,6 @@ async function bootstrap(): Promise<void> {
 
         broadcastRoomState(room);
         broadcastRoomList();
-        return;
-      }
-
-      if (type === 'leave_room') {
-        leaveCurrentRoom(conn, true);
-        safeSend(ws, { type: 'left_room' });
-        safeSend(ws, { type: 'rooms_list', rooms: getPublicRoomSummaries() });
         return;
       }
 
@@ -483,7 +738,7 @@ async function bootstrap(): Promise<void> {
         return;
       }
 
-      const mySlot = room.slots.find((s) => s.sessionId === conn.sessionId);
+      const mySlot = room.slots.find((s) => s.uid === uid);
       if (!mySlot) {
         safeSend(ws, { type: 'error', message: 'You are not seated at this table.' });
         return;
@@ -494,14 +749,14 @@ async function bootstrap(): Promise<void> {
         const targetSeat = Number(msg.targetSeat);
         if (!Number.isInteger(targetSeat) || targetSeat < 0 || targetSeat > 3) return;
         const targetSlot = room.slots[targetSeat];
-        if (targetSlot.sessionId !== null) return;
+        if (targetSlot.uid !== null) return;
 
-        targetSlot.sessionId = mySlot.sessionId;
+        targetSlot.uid = mySlot.uid;
         targetSlot.name = mySlot.name;
         targetSlot.connected = true;
         targetSlot.isBot = false;
 
-        mySlot.sessionId = null;
+        mySlot.uid = null;
         mySlot.name = 'Open Seat';
         mySlot.connected = false;
         mySlot.isBot = false;
@@ -511,7 +766,7 @@ async function bootstrap(): Promise<void> {
       }
 
       if (type === 'update_room_options') {
-        if (room.match || room.hostSessionId !== conn.sessionId) return;
+        if (room.match || room.hostUid !== uid) return;
         if (typeof msg.fillWithBots === 'boolean') room.fillWithBots = msg.fillWithBots;
         if (
           msg.ruleMode === 'partner' ||
@@ -529,11 +784,11 @@ async function bootstrap(): Promise<void> {
       }
 
       if (type === 'start_match') {
-        if (room.hostSessionId !== conn.sessionId) {
+        if (room.hostUid !== uid) {
           safeSend(ws, { type: 'error', message: 'Only the table host can deal the match.' });
           return;
         }
-        const humanCount = room.slots.filter((s) => s.sessionId !== null).length;
+        const humanCount = room.slots.filter((s) => s.uid !== null).length;
         if (!room.fillWithBots && humanCount < 4) {
           safeSend(ws, {
             type: 'error',
@@ -544,7 +799,7 @@ async function bootstrap(): Promise<void> {
 
         let botCursor = 0;
         const players: SeatPlayer[] = room.slots.map((slot, idx) => {
-          if (slot.sessionId !== null) {
+          if (slot.uid !== null) {
             return {
               seat: idx,
               name: slot.name,
@@ -583,7 +838,7 @@ async function bootstrap(): Promise<void> {
       }
 
       if (type === 'play_tile' && room.match) {
-        const tileId = typeof msg.tileId === 'string' ? msg.tileId : '';
+        const tileId = typeof msg.tileId === 'string' ? msg.tileId.slice(0, 8) : '';
         const end: BoardEnd = msg.end === 'left' ? 'left' : 'right';
         const slamIntensity: SlamIntensity =
           msg.slamIntensity === 'slam' || msg.slamIntensity === 'soft'
@@ -663,15 +918,22 @@ async function bootstrap(): Promise<void> {
       }
 
       if (type === 'send_emote') {
+        const now = Date.now();
+        if (now - conn.lastEmoteAt < WS_EMOTE_COOLDOWN_MS) {
+          safeSend(ws, { type: 'error', message: 'Wait a moment before sending another table call.' });
+          return;
+        }
+        conn.lastEmoteAt = now;
+
         const call = JAMAICAN_CALLS.find((c) => c.id === msg.callId);
         if (!call) return;
         const emote: TableEmote = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `${now}-${Math.random().toString(36).slice(2, 6)}`,
           seat: mySlot.seat,
           playerName: mySlot.name,
           text: call.label,
           soundType: call.soundType,
-          timestamp: Date.now(),
+          timestamp: now,
         };
         for (const c of getRoomSockets(room.code)) {
           safeSend(c.ws, { type: 'emote', emote });
@@ -682,11 +944,31 @@ async function bootstrap(): Promise<void> {
 
     ws.on('close', () => {
       connections.delete(conn);
+      const nextCount = Math.max(0, (ipConnectionCounts.get(ip) ?? 1) - 1);
+      if (nextCount === 0) {
+        ipConnectionCounts.delete(ip);
+      } else {
+        ipConnectionCounts.set(ip, nextCount);
+      }
       leaveCurrentRoom(conn, false);
     });
   });
 
-  // Periodic cleanup of stale rooms (15 minutes inactive)
+  // Periodic heartbeat to terminate zombie connections cleanly
+  setInterval(() => {
+    for (const conn of connections) {
+      if (!conn.isAlive) {
+        conn.ws.terminate();
+        continue;
+      }
+      conn.isAlive = false;
+      if (conn.ws.readyState === WebSocket.OPEN) {
+        conn.ws.ping();
+      }
+    }
+  }, 30_000);
+
+  // Periodic cleanup of stale rooms & expired rate-limit buckets
   setInterval(() => {
     const cutoff = Date.now() - 15 * 60 * 1000;
     let removed = false;
@@ -698,6 +980,11 @@ async function bootstrap(): Promise<void> {
       }
     }
     if (removed) broadcastRoomList();
+
+    httpApiLimiter.prune(60_000);
+    wsUpgradeLimiter.prune(60_000);
+    wsAuthLimiter.prune(60_000);
+    roomCreateLimiter.prune(5 * 60_000);
   }, 60_000);
 
   const PORT = Number(process.env.PORT || 3000);

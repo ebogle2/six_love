@@ -1,15 +1,29 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Check, Copy, RefreshCw, Users, Wifi, WifiOff } from 'lucide-react';
-import type { OnlineRoomSnapshot } from '../services/multiplayerClient';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Lock,
+  RefreshCw,
+  ShieldCheck,
+  Users,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import type { OnlineRoomSnapshot, WsAuthStatus } from '../services/multiplayerClient';
 import type { GameRuleMode, OnlineRoomSummary } from '../shared/dominoTypes';
 
 interface OnlineLobbyViewProps {
   connectionStatus: 'disconnected' | 'connecting' | 'connected';
+  authStatus: WsAuthStatus;
+  isGuest: boolean;
+  authLoading?: boolean;
   playerName: string;
   publicRooms: OnlineRoomSummary[];
   activeRoom: OnlineRoomSnapshot | null;
   errorMsg: string | null;
   initialJoinCode?: string;
+  onSignInGoogle: () => Promise<void>;
   onRefreshRooms: () => void;
   onCreateRoom: (opts: {
     playerName: string;
@@ -38,11 +52,15 @@ const RULE_LABELS: Record<GameRuleMode, string> = {
 
 export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
   connectionStatus,
+  authStatus,
+  isGuest,
+  authLoading = false,
   playerName,
   publicRooms,
   activeRoom,
   errorMsg,
   initialJoinCode = '',
+  onSignInGoogle,
   onRefreshRooms,
   onCreateRoom,
   onJoinRoom,
@@ -97,8 +115,18 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
           <div className="flex items-center gap-2 text-xs font-medium whitespace-nowrap shrink-0">
             {connectionStatus === 'connected' ? (
               <>
-                <Wifi className="h-4 w-4 text-emerald-400" />
-                <span className="text-emerald-300">Live</span>
+                {authStatus === 'verified' ? (
+                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <Wifi className="h-4 w-4 text-emerald-400" />
+                )}
+                <span className="text-emerald-300">
+                  {authStatus === 'verified'
+                    ? 'Live · Verified'
+                    : authStatus === 'verifying'
+                    ? 'Live · Verifying'
+                    : 'Live · Guest'}
+                </span>
               </>
             ) : (
               <>
@@ -110,6 +138,31 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
             )}
           </div>
         </div>
+
+        {isGuest && !activeRoom && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-amber-400/30 bg-amber-500/10 p-4 sm:p-5">
+            <div className="flex items-start gap-3">
+              <Lock className="mt-0.5 h-5 w-5 text-amber-300 shrink-0" />
+              <div>
+                <h2 className="font-display text-sm font-bold text-amber-100">
+                  Google Sign-In Required for Online Tables
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-amber-100/75">
+                  You can browse live tables as a Guest, but hosting or taking a seat online
+                  requires a verified Google account to protect player seats and match stats.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={authLoading}
+              onClick={() => void onSignInGoogle()}
+              className="min-h-[44px] rounded-xl bg-amber-500 px-5 py-2.5 text-xs font-bold text-[#18100A] transition-colors hover:bg-amber-400 disabled:opacity-60 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {authLoading ? 'Signing in...' : 'Sign In with Google'}
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div
@@ -378,6 +431,7 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
 
               <button
                 type="button"
+                disabled={isGuest}
                 onClick={() =>
                   onCreateRoom({
                     playerName: playerName.trim() || 'Yard Host',
@@ -387,9 +441,9 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
                     fillWithBots,
                   })
                 }
-                className="min-h-[48px] w-full rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                className="min-h-[48px] w-full rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-500 disabled:bg-emerald-950/60 disabled:text-emerald-200/45 cursor-pointer disabled:cursor-not-allowed"
               >
-                Create Online Table
+                {isGuest ? 'Sign In to Create Table' : 'Create Online Table'}
               </button>
             </section>
 
@@ -421,7 +475,8 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
                   />
                   <button
                     type="submit"
-                    className="min-h-[46px] rounded-xl bg-amber-500 px-5 text-sm font-bold text-[#18100A] transition-colors hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+                    disabled={isGuest || !joinCode.trim()}
+                    className="min-h-[46px] rounded-xl bg-amber-500 px-5 text-sm font-bold text-[#18100A] transition-colors hover:bg-amber-400 disabled:bg-amber-100/10 disabled:text-amber-100/40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                   >
                     Join
                   </button>
@@ -480,13 +535,13 @@ export const OnlineLobbyView: React.FC<OnlineLobbyViewProps> = ({
                           </div>
                           <button
                             type="button"
-                            disabled={!joinable}
+                            disabled={!joinable || isGuest}
                             onClick={() =>
                               onJoinRoom(room.code, playerName.trim() || 'Yard Guest')
                             }
                             className="min-h-[40px] rounded-lg bg-amber-500/90 px-3.5 text-xs font-bold text-[#18100A] transition-colors hover:bg-amber-400 disabled:bg-amber-100/10 disabled:text-amber-100/40 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
                           >
-                            {joinable ? 'Join' : 'In Play'}
+                            {!joinable ? 'In Play' : isGuest ? 'Sign In' : 'Join'}
                           </button>
                         </div>
                       );

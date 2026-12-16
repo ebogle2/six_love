@@ -32,8 +32,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isNonNegCounter(val) {
-      return val is number && val >= 0 && val <= 1000000;
+    function isNonNegIntCounter(val) {
+      return val is int && val >= 0 && val <= 1000000;
     }
 
     // Validation Blueprint: UserProfile (matches firebase-blueprint.json verbatim)
@@ -76,13 +76,14 @@ service cloud.firestore {
         && data.defaultSlamIntensity in ['soft', 'firm', 'slam']
         && data.soundVolume is number && data.soundVolume >= 0 && data.soundVolume <= 1
         && data.soundMuted is bool
-        && isNonNegCounter(data.matchesPlayed)
-        && isNonNegCounter(data.matchesWon)
-        && isNonNegCounter(data.sixLoves)
-        && isNonNegCounter(data.brukUps)
+        && isNonNegIntCounter(data.matchesPlayed)
+        && isNonNegIntCounter(data.matchesWon)
+        && isNonNegIntCounter(data.sixLoves)
+        && isNonNegIntCounter(data.brukUps)
         && data.matchesWon <= data.matchesPlayed
         && data.sixLoves <= data.matchesWon
         && data.brukUps <= data.matchesPlayed
+        && (data.matchesWon + data.brukUps) <= data.matchesPlayed
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -115,12 +116,14 @@ service cloud.firestore {
         && data.outcome in ['win', 'loss', 'brukup']
         && data.targetScore in [3, 6]
         && data.isSixLove is bool
+        && (!data.isSixLove || (data.outcome == 'win' && data.targetScore == 6))
+        && (data.outcome != 'brukup' || data.ruleMode == 'brukup')
         && data.playedAt is timestamp;
     }
 
     // Collection: /users/{userId}
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
       allow list: if false;
       allow delete: if false;
 
@@ -159,7 +162,7 @@ service cloud.firestore {
             'updatedAt'
           ])
           ||
-          // Action 3: Increment match statistics monotonically
+          // Action 3: Increment match statistics by at most +1 per completed match
           (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'matchesPlayed',
@@ -168,17 +171,20 @@ service cloud.firestore {
               'brukUps',
               'updatedAt'
             ])
-            && incoming().matchesPlayed >= existing().matchesPlayed
+            && incoming().matchesPlayed == existing().matchesPlayed + 1
             && incoming().matchesWon >= existing().matchesWon
+            && incoming().matchesWon <= existing().matchesWon + 1
             && incoming().sixLoves >= existing().sixLoves
+            && incoming().sixLoves <= existing().sixLoves + 1
             && incoming().brukUps >= existing().brukUps
+            && incoming().brukUps <= existing().brukUps + 1
           )
         );
 
       // Subcollection: /users/{userId}/matchHistory/{matchId}
       match /matchHistory/{matchId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(matchId);
-        allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId) && isValidId(matchId);
+        allow list: if isVerifiedUser() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
 
         allow create: if isVerifiedUser()
           && isOwner(userId)

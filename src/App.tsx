@@ -15,6 +15,7 @@ import {
   clampDisplayName,
   clampFavoriteCall,
   clampParish,
+  getFreshIdToken,
   loadOrCreateUserProfile,
   recordMatchOutcomeToCloud,
   signInWithGooglePopup,
@@ -26,6 +27,7 @@ import {
 import {
   MultiplayerClient,
   type OnlineRoomSnapshot,
+  type WsAuthStatus,
 } from './services/multiplayerClient';
 import {
   DEFAULT_BOT_PERSONAS,
@@ -164,6 +166,7 @@ function SixLoveApp() {
   const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>(
     'disconnected'
   );
+  const [wsAuthStatus, setWsAuthStatus] = useState<WsAuthStatus>('unauthenticated');
   const [publicRooms, setPublicRooms] = useState<OnlineRoomSummary[]>([]);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoomSnapshot | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
@@ -274,6 +277,7 @@ function SixLoveApp() {
 
   const handleSignOut = async () => {
     mpClientRef.current?.leaveRoom();
+    mpClientRef.current?.disconnect();
     setOnlineRoom(null);
     setLocalMatch(null);
     if (!profile?.isGuest) {
@@ -381,7 +385,9 @@ function SixLoveApp() {
     if (screen !== 'online-lobby' && screen !== 'online-game') return;
     if (!mpClientRef.current) {
       mpClientRef.current = new MultiplayerClient({
+        getIdToken: () => getFreshIdToken(false),
         onStatusChange: (status) => setWsStatus(status),
+        onAuthStatusChange: (status) => setWsAuthStatus(status),
         onRoomsList: (rooms) => setPublicRooms(rooms),
         onRoomState: (snapshot) => {
           setOnlineError(null);
@@ -420,19 +426,27 @@ function SixLoveApp() {
               recordStatsIfMatchEnded(snapshot.match, snapshot.seat, 'online');
             }
           } else {
-            setScreen('online-lobby');
+            setScreen((prev) => (prev === 'online-game' ? 'online-lobby' : prev));
           }
         },
         onEmote: (emote) => triggerShout(emote),
         onLeftRoom: () => {
           setOnlineRoom(null);
-          setScreen('online-lobby');
+          setScreen((prev) => (prev === 'online-game' ? 'online-lobby' : prev));
         },
         onError: (message) => setOnlineError(message),
       });
     }
     mpClientRef.current.connect();
   }, [screen, triggerShout, triggerSlamFeedback, recordStatsIfMatchEnded]);
+
+  // Upgrade active WebSocket authentication immediately when user signs in with Google
+  useEffect(() => {
+    if (profile && !profile.isGuest && mpClientRef.current) {
+      setOnlineError(null);
+      void mpClientRef.current.authenticateSocket();
+    }
+  }, [profile?.uid, profile?.isGuest]);
 
   useEffect(() => {
     return () => {
@@ -777,11 +791,15 @@ function SixLoveApp() {
       {screen === 'online-lobby' && (
         <OnlineLobbyView
           connectionStatus={wsStatus}
+          authStatus={wsAuthStatus}
+          isGuest={Boolean(profile.isGuest)}
+          authLoading={authLoading}
           playerName={profile.displayName}
           publicRooms={publicRooms}
           activeRoom={onlineRoom}
           errorMsg={onlineError}
           initialJoinCode={initialInviteCode}
+          onSignInGoogle={() => handleGoogleAuth()}
           onRefreshRooms={() => mpClientRef.current?.listRooms()}
           onCreateRoom={(opts) => {
             soundEngine.unlock();
@@ -804,8 +822,10 @@ function SixLoveApp() {
             mpClientRef.current?.startMatch();
           }}
           onBackMenu={() => {
-            mpClientRef.current?.leaveRoom();
-            setOnlineRoom(null);
+            if (onlineRoom) {
+              mpClientRef.current?.leaveRoom();
+              setOnlineRoom(null);
+            }
             setScreen('menu');
           }}
         />

@@ -19,6 +19,7 @@ import {
   setDoc,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import type { GameRuleMode, PlayStyleMode, SlamIntensity } from './shared/dominoTypes';
@@ -159,6 +160,16 @@ export async function signOutAccount(): Promise<void> {
   await signOut(auth);
 }
 
+export async function getFreshIdToken(forceRefresh = false): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
+}
+
 export async function loadOrCreateUserProfile(
   user: User,
   overrides?: { displayName?: string; parish?: string }
@@ -280,23 +291,18 @@ export async function recordMatchOutcomeToCloud(
   }
 
   const uid = auth.currentUser.uid;
-  const userPath = `users/${uid}`;
-  const historyPath = `users/${uid}/matchHistory/${safeMatchId}`;
+  const batchPath = `users/${uid} + users/${uid}/matchHistory/${safeMatchId}`;
 
   try {
-    await updateDoc(doc(db, 'users', uid), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
       matchesPlayed: nextProfile.matchesPlayed,
       matchesWon: nextProfile.matchesWon,
       sixLoves: nextProfile.sixLoves,
       brukUps: nextProfile.brukUps,
       updatedAt: serverTimestamp(),
     });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, userPath);
-  }
-
-  try {
-    await setDoc(doc(db, 'users', uid, 'matchHistory', safeMatchId), {
+    batch.set(doc(db, 'users', uid, 'matchHistory', safeMatchId), {
       ownerId: uid,
       ruleMode: entry.ruleMode,
       playStyle: entry.playStyle,
@@ -305,8 +311,9 @@ export async function recordMatchOutcomeToCloud(
       isSixLove: entry.isSixLove,
       playedAt: serverTimestamp(),
     });
+    await batch.commit();
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, historyPath);
+    handleFirestoreError(error, OperationType.WRITE, batchPath);
   }
 
   return nextProfile;
