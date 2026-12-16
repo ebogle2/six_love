@@ -1,15 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  ArrowLeft,
-  BookOpen,
-  Check,
-  Copy,
-  Eye,
-  Hand,
-  Megaphone,
-  Volume2,
-  VolumeX,
-} from 'lucide-react';
+import { ArrowLeft, Check, Copy, Eye, Hand, Megaphone } from 'lucide-react';
 import { soundEngine } from '../audio/dominoSoundEngine';
 import { getLegalEndsForTile, getLegalMovesForHand } from '../shared/dominoEngine';
 import { JAMAICAN_CALLS } from '../shared/dominoTypes';
@@ -28,14 +18,12 @@ import { RoundModal } from './RoundModal';
 interface GameTableViewProps {
   match: PublicMatchView;
   playStyle: PlayStyleMode;
+  defaultSlamIntensity: SlamIntensity;
   roomCode?: string | null;
   slamShakeKey: number;
   activeShout: TableEmote | null;
-  muted: boolean;
   privacyLockedForSeat: number | null;
   onUnlockPrivacy: () => void;
-  onToggleMute: () => void;
-  onOpenRules: () => void;
   onPlayTile: (tileId: string, end: BoardEnd, slamIntensity: SlamIntensity) => void;
   onPassTurn: () => void;
   onNextRound: () => void;
@@ -46,15 +34,12 @@ interface GameTableViewProps {
 
 export const GameTableView: React.FC<GameTableViewProps> = ({
   match,
-  playStyle,
+  defaultSlamIntensity,
   roomCode,
   slamShakeKey,
   activeShout,
-  muted,
   privacyLockedForSeat,
   onUnlockPrivacy,
-  onToggleMute,
-  onOpenRules,
   onPlayTile,
   onPassTurn,
   onNextRound,
@@ -62,10 +47,23 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   onSendCall,
   onLeave,
 }) => {
-  const [slamIntensity, setSlamIntensity] = useState<SlamIntensity>('slam');
+  const [slamIntensity, setSlamIntensity] = useState<SlamIntensity>(defaultSlamIntensity);
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
   const [callsOpen, setCallsOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [isCompactMobile, setIsCompactMobile] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    setSlamIntensity(defaultSlamIntensity);
+  }, [defaultSlamIntensity]);
+
+  useEffect(() => {
+    const onResize = () => setIsCompactMobile(window.innerWidth < 640);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const viewerSeat = match.viewerSeat >= 0 ? match.viewerSeat : 0;
   const isMyTurn =
@@ -95,12 +93,10 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
   const mustPass = isMyTurn && legalMoves.length === 0;
 
-  // Clear selection whenever turn or board updates
   useEffect(() => {
     setSelectedTileId(null);
   }, [match.currentTurn, match.board.length, match.roundNumber]);
 
-  // Keyboard shortcuts for fast Left / Right end selection & Pass
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isMyTurn) return;
@@ -135,7 +131,6 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
     const ends = getLegalEndsForTile(match, tile);
     if (ends.length === 0) return;
 
-    // Empty board or only one valid end, or both ends show identical pip value
     if (
       match.board.length === 0 ||
       ends.length === 1 ||
@@ -146,7 +141,6 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
       return;
     }
 
-    // Both distinct ends are valid — select tile so user picks Left or Right
     soundEngine.playTileTick();
     setSelectedTileId((prev) => (prev === tile.id ? null : tile.id));
   };
@@ -173,14 +167,21 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
       setCopiedCode(true);
       setTimeout(() => setCopiedCode(false), 1800);
     } catch {
-      // Clipboard blocked in some frames
+      // Clipboard blocked
     }
   };
 
-  // Seat positions relative to viewer at South (bottom)
   const eastSeat = (viewerSeat + 1) % 4;
   const northSeat = (viewerSeat + 2) % 4;
   const westSeat = (viewerSeat + 3) % 4;
+
+  const playersWithWin = match.playerScores.filter((s) => s >= 1).length;
+  const ruleLabel =
+    match.ruleMode === 'partner'
+      ? 'Partner 2v2'
+      : match.ruleMode === 'brukup'
+      ? 'Bruk-up'
+      : 'Cut-Throat';
 
   const renderOpponentSeat = (
     seatIdx: number,
@@ -190,41 +191,39 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
     const count = match.handCounts[seatIdx] ?? 0;
     const isTurn = match.status === 'playing' && match.currentTurn === seatIdx;
     const isPartner = match.ruleMode === 'partner' && seatIdx === northSeat;
-    const score =
-      match.ruleMode === 'cutthroat' ? match.playerScores[seatIdx] : null;
+    const score = match.ruleMode !== 'partner' ? match.playerScores[seatIdx] : null;
 
     return (
       <div
-        className={`flex items-center gap-2.5 rounded-xl px-3 py-2 border backdrop-blur-sm transition-colors ${
+        className={`flex items-center gap-2 rounded-xl px-2.5 py-1.5 border backdrop-blur-sm transition-colors ${
           isTurn
-            ? 'bg-[#291E15]/95 border-amber-400/75 shadow-[0_0_18px_rgba(245,158,11,0.22)]'
+            ? 'bg-[#291E15]/95 border-amber-400/75 shadow-[0_0_16px_rgba(245,158,11,0.22)]'
             : 'bg-[#19130F]/88 border-amber-100/12'
-        } ${position === 'west' || position === 'east' ? 'flex-col text-center min-w-[96px]' : ''}`}
+        } ${position === 'west' || position === 'east' ? 'flex-col text-center min-w-[92px]' : ''}`}
       >
         <div className="min-w-0">
-          <div className="flex items-center justify-center gap-1.5">
-            <span className="text-xs font-semibold text-amber-50 truncate max-w-[110px]">
+          <div className="flex items-center justify-center gap-1">
+            <span className="text-xs font-semibold text-amber-50 truncate max-w-[96px]">
               {p.name}
             </span>
             {isTurn && (
-              <span className="text-[11px] font-semibold text-amber-400 whitespace-nowrap">
+              <span className="text-[10px] font-semibold text-amber-400 whitespace-nowrap">
                 · Turn
               </span>
             )}
           </div>
-          <div className="mt-0.5 text-[11px] text-amber-100/60 font-mono tabular-nums whitespace-nowrap">
+          <div className="text-[10px] text-amber-100/60 font-mono tabular-nums whitespace-nowrap">
             {isPartner ? 'Partner · ' : ''}
             {count} {count === 1 ? 'bone' : 'bones'}
             {score !== null ? ` · ${score} pts` : ''}
           </div>
         </div>
 
-        {/* Compact miniature face-down bone stack */}
         <div className="flex items-center justify-center gap-0.5" aria-hidden="true">
           {Array.from({ length: Math.min(count, 7) }).map((_, idx) => (
             <div
               key={idx}
-              className="h-4 w-2 rounded-[2px] bg-[#E8DAC0] border border-[#9E8B6C] shadow-sm"
+              className="h-3.5 w-1.5 rounded-[2px] bg-[#E8DAC0] border border-[#9E8B6C]"
             />
           ))}
         </div>
@@ -237,101 +236,88 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   const rivalTeam = viewerTeam === 0 ? 1 : 0;
 
   return (
-    <div className="flex h-screen w-full flex-col overflow-hidden bg-[#130E0B] text-amber-50">
-      {/* Compact Single-Row Top HUD */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-4 border-b border-amber-100/10 bg-[#18120E] px-4 sm:px-6">
-        {/* Left: Back & Match Context */}
-        <div className="flex items-center gap-3 min-w-0">
+    <div className="flex flex-1 min-h-0 w-full flex-col overflow-hidden bg-[#130E0B] text-amber-50">
+      {/* Compact Match Sub-Bar (fits neatly below persistent AppBanner) */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-amber-100/8 bg-[#18120E] px-3 sm:px-5">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onLeave}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-100/12 px-3 text-xs font-medium text-amber-100/80 transition-colors hover:bg-amber-100/8 hover:text-amber-50 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-amber-100/12 px-2.5 text-xs font-medium text-amber-100/85 hover:bg-amber-100/8 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Leave
+            <span>Leave</span>
           </button>
-          <div className="hidden md:flex items-center gap-2 text-xs text-amber-100/65 truncate">
-            <span className="font-semibold text-amber-100">
-              {match.ruleMode === 'partner' ? 'Partner 2v2' : 'Cut-Throat'}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">Round {match.roundNumber}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">First to {match.targetScore}</span>
-          </div>
+
+          <span className="hidden sm:inline text-xs text-amber-100/65 whitespace-nowrap">
+            {ruleLabel} · R{match.roundNumber} · To {match.targetScore}
+          </span>
+
           {roomCode && (
             <button
               type="button"
               onClick={copyRoomInvite}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2.5 font-mono text-xs font-semibold text-amber-300 transition-colors hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-amber-400/25 bg-amber-500/10 px-2 font-mono text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20 whitespace-nowrap shrink-0 cursor-pointer"
               title="Copy room invite link"
             >
-              <span>Table {roomCode}</span>
-              {copiedCode ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              <span>{roomCode}</span>
+              {copiedCode ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
             </button>
           )}
         </div>
 
-        {/* Center: Scoreboard */}
-        <div className="flex items-center gap-3 text-xs sm:text-sm font-medium shrink-0">
+        {/* Center / Right Live Score */}
+        <div className="flex items-center gap-2.5 text-xs font-medium shrink-0">
           {match.ruleMode === 'partner' ? (
-            <div className="flex items-center gap-3">
-              <span className="text-amber-100/75 whitespace-nowrap">
-                Your Team{' '}
-                <strong className="ml-1 font-mono text-base font-bold tabular-nums text-amber-400">
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span className="text-amber-100/75">
+                Team{' '}
+                <strong className="font-mono text-sm font-bold tabular-nums text-amber-400">
                   {match.teamScores[viewerTeam]}
                 </strong>
               </span>
               <span className="text-amber-100/30" aria-hidden="true">
                 —
               </span>
-              <span className="text-amber-100/75 whitespace-nowrap">
-                <strong className="mr-1 font-mono text-base font-bold tabular-nums text-amber-100">
+              <span className="text-amber-100/75">
+                <strong className="font-mono text-sm font-bold tabular-nums text-amber-100">
                   {match.teamScores[rivalTeam]}
                 </strong>{' '}
                 Rivals
               </span>
             </div>
           ) : (
-            <div className="flex items-center gap-2 text-xs text-amber-100/75 whitespace-nowrap">
-              <span>Your Score</span>
-              <strong className="font-mono text-base font-bold tabular-nums text-amber-400">
-                {match.playerScores[viewerSeat]} / {match.targetScore}
-              </strong>
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span className="text-amber-100/75">
+                Score{' '}
+                <strong className="font-mono text-sm font-bold tabular-nums text-amber-400">
+                  {match.playerScores[viewerSeat]}/{match.targetScore}
+                </strong>
+              </span>
+              {match.ruleMode === 'brukup' && (
+                <>
+                  <span className="text-amber-100/30" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold tabular-nums text-amber-200/85">
+                    Bruk-up {playersWithWin}/4
+                  </span>
+                </>
+              )}
             </div>
           )}
         </div>
-
-        {/* Right: Audio & Rules */}
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Unmute sound effects' : 'Mute sound effects'}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-100/12 text-amber-100/80 transition-colors hover:bg-amber-100/8 hover:text-amber-50 cursor-pointer"
-          >
-            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenRules}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-100/12 px-3 text-xs font-medium text-amber-100/80 transition-colors hover:bg-amber-100/8 hover:text-amber-50 whitespace-nowrap cursor-pointer"
-          >
-            <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Rules</span>
-          </button>
-        </div>
-      </header>
+      </div>
 
       {/* Main Arena: North, West, Mahogany Board, East */}
-      <main className="relative flex flex-1 min-h-0 flex-col px-3 sm:px-5 pt-2.5 pb-2 gap-2">
+      <main className="relative flex flex-1 min-h-0 flex-col px-2.5 sm:px-5 pt-2 pb-1.5 gap-1.5">
         {/* North Opponent / Partner */}
         <div className="flex items-center justify-center shrink-0">
           {renderOpponentSeat(northSeat, 'north')}
         </div>
 
         {/* Middle Row: West — Board — East */}
-        <div className="flex flex-1 min-h-0 items-center gap-2.5 sm:gap-3">
+        <div className="flex flex-1 min-h-0 items-center gap-2 sm:gap-3">
           <div className="hidden sm:flex shrink-0 items-center">
             {renderOpponentSeat(westSeat, 'west')}
           </div>
@@ -353,19 +339,21 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
             />
 
             {/* Compact mobile side seat indicators */}
-            <div className="sm:hidden pointer-events-none absolute top-3 right-3 z-10 flex flex-col items-end gap-1 text-[11px] font-medium text-amber-100/85">
-              <span>
+            <div className="sm:hidden pointer-events-none absolute top-3 right-3 z-10 flex flex-col items-end gap-1 rounded-lg bg-[#140E0A]/75 px-2.5 py-1 text-[10px] font-medium text-amber-100/90 backdrop-blur-xs">
+              <span className={match.currentTurn === westSeat ? 'text-amber-300 font-bold' : ''}>
                 {match.players[westSeat].name}: {match.handCounts[westSeat]}
+                {match.ruleMode !== 'partner' ? ` (${match.playerScores[westSeat]})` : ''}
               </span>
-              <span>
+              <span className={match.currentTurn === eastSeat ? 'text-amber-300 font-bold' : ''}>
                 {match.players[eastSeat].name}: {match.handCounts[eastSeat]}
+                {match.ruleMode !== 'partner' ? ` (${match.playerScores[eastSeat]})` : ''}
               </span>
             </div>
 
             {/* Quiet last-action status bar along bottom edge of table */}
             {match.lastAction && (
-              <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[90%]">
-                <div className="rounded-lg bg-[#140E0A]/85 border border-amber-200/15 px-3.5 py-1.5 text-xs text-amber-100/90 backdrop-blur-sm truncate">
+              <div className="pointer-events-none absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 max-w-[92%]">
+                <div className="rounded-lg bg-[#140E0A]/85 border border-amber-200/15 px-3 py-1 text-[11px] sm:text-xs text-amber-100/90 backdrop-blur-sm truncate">
                   {match.lastAction.message}
                 </div>
               </div>
@@ -378,32 +366,32 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
         </div>
       </main>
 
-      {/* Bottom Dock: Player Rack & Tactile Controls */}
-      <section className="relative shrink-0 border-t border-amber-100/10 bg-[#18120E] px-3 sm:px-6 pt-3 pb-3.5">
-        {/* Dual-End Choice Prompt Banner when selected tile matches both open ends */}
+      {/* Bottom Dock: Player Rack & Mobile-First Thumb Controls */}
+      <section className="relative shrink-0 border-t border-amber-100/10 bg-[#18120E] px-2.5 sm:px-6 pt-2.5 pb-3">
+        {/* Dual-End Choice Prompt Banner */}
         {isMyTurn && selectedTile && playableEndsForSelected.length === 2 && (
-          <div className="mb-2.5 flex flex-wrap items-center justify-center gap-2.5 text-xs">
+          <div className="mb-2 flex flex-wrap items-center justify-center gap-2 text-xs">
             <span className="text-amber-200/85">
-              Bone [{selectedTile.a}|{selectedTile.b}] matches both ends:
+              [{selectedTile.a}|{selectedTile.b}] matches both ends:
             </span>
             <button
               type="button"
               onClick={() => handleSelectEnd('left')}
-              className="rounded-lg bg-amber-500 px-3.5 py-1.5 font-semibold text-[#18100A] transition-colors hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] rounded-lg bg-amber-500 px-3 font-semibold text-[#18100A] hover:bg-amber-400 cursor-pointer whitespace-nowrap"
             >
-              Play Left ({match.leftEnd})
+              Left ({match.leftEnd})
             </button>
             <button
               type="button"
               onClick={() => handleSelectEnd('right')}
-              className="rounded-lg bg-amber-500 px-3.5 py-1.5 font-semibold text-[#18100A] transition-colors hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] rounded-lg bg-amber-500 px-3 font-semibold text-[#18100A] hover:bg-amber-400 cursor-pointer whitespace-nowrap"
             >
-              Play Right ({match.rightEnd})
+              Right ({match.rightEnd})
             </button>
             <button
               type="button"
               onClick={() => setSelectedTileId(null)}
-              className="rounded-lg border border-amber-100/15 px-3 py-1.5 text-amber-100/75 hover:text-amber-50 cursor-pointer whitespace-nowrap"
+              className="min-h-[36px] rounded-lg border border-amber-100/15 px-2.5 text-amber-100/75 hover:text-amber-50 cursor-pointer whitespace-nowrap"
             >
               Cancel
             </button>
@@ -412,56 +400,55 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
         {/* Local Pass & Play Handover Curtain */}
         {privacyLockedForSeat !== null ? (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 rounded-xl border border-amber-400/30 bg-[#231A14] px-5 py-4 max-w-2xl mx-auto">
-            <div>
-              <p className="text-xs font-medium text-amber-300">
-                Local Pass & Play · Privacy Guard
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 rounded-xl border border-amber-400/30 bg-[#231A14] px-4 py-3.5 max-w-2xl mx-auto">
+            <div className="text-center sm:text-left">
+              <p className="text-[11px] font-medium text-amber-300">
+                Pass & Play · Privacy Guard
               </p>
-              <p className="mt-0.5 font-display text-lg font-bold text-amber-50">
-                Pass the screen to {match.players[privacyLockedForSeat]?.name}
+              <p className="mt-0.5 font-display text-base font-bold text-amber-50">
+                Hand device to {match.players[privacyLockedForSeat]?.name}
               </p>
             </div>
             <button
               type="button"
               onClick={onUnlockPrivacy}
-              className="inline-flex items-center gap-2 rounded-lg bg-amber-500 px-5 py-2.5 text-sm font-semibold text-[#18100A] transition-colors hover:bg-amber-400 cursor-pointer whitespace-nowrap"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-amber-500 px-5 text-sm font-bold text-[#18100A] hover:bg-amber-400 cursor-pointer whitespace-nowrap"
             >
               <Eye className="h-4 w-4" />
               Reveal My Bones
             </button>
           </div>
         ) : (
-          <div className="mx-auto flex max-w-6xl flex-col lg:flex-row items-center justify-between gap-3">
-            {/* Player Identity & Turn Status */}
-            <div className="flex w-full lg:w-auto items-center justify-between lg:justify-start gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-sm sm:text-base font-bold text-amber-50">
+          <div className="mx-auto flex max-w-6xl flex-col lg:flex-row items-center justify-between gap-2.5">
+            {/* Turn Prompt + Mobile Pass CTA */}
+            <div className="flex w-full lg:w-auto items-center justify-between lg:justify-start gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="font-display text-xs sm:text-sm font-bold text-amber-50 truncate">
                     {viewerPlayer.name}
                   </span>
-                  <span className="text-xs font-medium text-amber-100/55">
+                  <span className="text-[11px] text-amber-100/55 whitespace-nowrap">
                     · {match.myHand.length} {match.myHand.length === 1 ? 'bone' : 'bones'}
                   </span>
                 </div>
-                <p className="text-xs font-medium text-amber-300/90 mt-0.5">
+                <p className="text-[11px] sm:text-xs font-medium text-amber-300/90 truncate">
                   {isMyTurn
                     ? mustPass
-                      ? 'No matching bone — knock the table to pass.'
+                      ? 'No match — knock the table to pass.'
                       : match.mustPlayDoubleSix && match.board.length === 0
                       ? 'Your pose — play Double-Six [6|6].'
-                      : 'Your turn — click a highlighted bone to play.'
+                      : 'Your turn — tap a highlighted bone.'
                     : match.status === 'playing'
                     ? `Waiting on ${match.players[match.currentTurn]?.name}...`
                     : 'Round complete'}
                 </p>
               </div>
 
-              {/* Mobile Knock/Pass CTA */}
               {mustPass && (
                 <button
                   type="button"
                   onClick={onPassTurn}
-                  className="lg:hidden inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-500 cursor-pointer whitespace-nowrap"
+                  className="lg:hidden inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-bold text-white hover:bg-red-500 cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Hand className="h-3.5 w-3.5" />
                   Knock & Pass
@@ -469,9 +456,9 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
               )}
             </div>
 
-            {/* Player Domino Hand Rack */}
+            {/* Responsive Domino Hand Rack — fits 7 bones cleanly on 375px mobile */}
             <div
-              className="flex items-end justify-center gap-2 sm:gap-2.5 overflow-x-auto max-w-full py-1 px-1"
+              className="flex items-end justify-center gap-1.5 sm:gap-2.5 overflow-x-auto max-w-full py-1 px-0.5"
               aria-label="Your domino hand"
             >
               {match.myHand.map((tile) => {
@@ -484,8 +471,8 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                     firstPip={tile.a}
                     secondPip={tile.b}
                     orientation="vertical"
-                    width={46}
-                    height={84}
+                    width={isCompactMobile ? 40 : 46}
+                    height={isCompactMobile ? 74 : 84}
                     playable={isPlayable}
                     selected={isSelected}
                     dimmed={dimmed}
@@ -497,11 +484,10 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
               })}
             </div>
 
-            {/* Right Controls: Slam Intensity, Pass, Yard Calls */}
-            <div className="flex flex-wrap items-center justify-center lg:justify-end gap-2.5">
-              {/* Slam Intensity Segmented Selector */}
+            {/* Controls: Slam Intensity, Desktop Pass, Table Calls */}
+            <div className="flex w-full lg:w-auto items-center justify-between lg:justify-end gap-2">
               <div
-                className="flex items-center rounded-lg bg-[#231A14] p-1 border border-amber-100/10"
+                className="flex items-center rounded-xl bg-[#231A14] p-1 border border-amber-100/10"
                 role="group"
                 aria-label="Slam intensity"
               >
@@ -517,7 +503,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                         setSlamIntensity(level);
                         soundEngine.playTileSlam(level);
                       }}
-                      className={`rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      className={`min-h-[36px] rounded-lg px-2.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                         active
                           ? level === 'slam'
                             ? 'bg-amber-500 text-[#18100A]'
@@ -531,30 +517,28 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                 })}
               </div>
 
-              {/* Desktop Knock & Pass Button */}
               {mustPass && (
                 <button
                   type="button"
                   onClick={onPassTurn}
-                  className="hidden lg:inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-500 cursor-pointer whitespace-nowrap"
+                  className="hidden lg:inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-red-600 px-4 text-xs font-bold text-white hover:bg-red-500 cursor-pointer whitespace-nowrap"
                 >
                   <Hand className="h-4 w-4" />
                   Knock & Pass
                 </button>
               )}
 
-              {/* Jamaican Yard Calls / Banter Popover */}
               <div className="relative">
                 <button
                   type="button"
                   onClick={() => setCallsOpen((v) => !v)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-100/15 bg-[#231A14] px-3 text-xs font-medium text-amber-100/85 transition-colors hover:bg-amber-100/10 cursor-pointer whitespace-nowrap"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-100/15 bg-[#231A14] px-3 text-xs font-semibold text-amber-100/85 hover:bg-amber-100/10 cursor-pointer whitespace-nowrap"
                 >
                   <Megaphone className="h-3.5 w-3.5 text-amber-400" />
-                  Calls
+                  <span>Calls</span>
                 </button>
                 {callsOpen && (
-                  <div className="absolute right-0 bottom-11 z-40 w-48 rounded-xl border border-amber-200/20 bg-[#1D1510] p-1.5 shadow-2xl">
+                  <div className="absolute right-0 bottom-12 z-40 w-48 rounded-xl border border-amber-200/20 bg-[#1D1510] p-1.5 shadow-2xl">
                     {JAMAICAN_CALLS.map((call) => (
                       <button
                         key={call.id}
@@ -563,7 +547,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                           onSendCall(call.id);
                           setCallsOpen(false);
                         }}
-                        className="block w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-100/90 transition-colors hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer whitespace-nowrap"
+                        className="block min-h-[40px] w-full rounded-lg px-3 py-2 text-left text-xs font-medium text-amber-100/90 hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer whitespace-nowrap"
                       >
                         {call.label}
                       </button>
@@ -576,7 +560,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
         )}
       </section>
 
-      {/* Round Over / Match Over / Six-Love Modal */}
+      {/* Round Over / Match Over / Six-Love / Bruk-up Modal */}
       {match.roundSummary && (match.status === 'round-over' || match.status === 'match-over') && (
         <RoundModal
           summary={match.roundSummary}

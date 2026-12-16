@@ -59,12 +59,14 @@ export const RulesModal: React.FC<RulesModalProps> = ({ onClose }) => {
 
           <div>
             <h3 className="font-display text-base font-semibold text-amber-200">
-              3. Partner (2v2) vs Cut-Throat
+              3. Partner (2v2), Cut-Throat & Bruk-up
             </h3>
             <p className="mt-1">
               In Partner mode, players seated across from each other team up (Seats 1 & 3 vs Seats 2
-              & 4). When the game blocks (4 consecutive passes), all hands are counted: the team or
-              player with the lowest remaining pips wins the game point.
+              & 4). In Cut-Throat, every player scores individually. In <strong>Bruk-up</strong>,
+              all four players compete individually, and if every player wins at least one game
+              before anyone reaches the match target, the table breaks up and the session ends
+              immediately.
             </p>
           </div>
 

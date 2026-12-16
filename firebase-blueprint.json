@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated player profile, yard preferences, and lifetime dominoes statistics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Player display name shown at the domino table."
+        },
+        "parish": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Player chosen Jamaican parish or hometown."
+        },
+        "favoriteCall": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Player signature Jamaican domino table call."
+        },
+        "defaultSlamIntensity": {
+          "type": "string",
+          "enum": ["soft", "firm", "slam"],
+          "description": "Preferred default domino placement intensity."
+        },
+        "soundVolume": {
+          "type": "number",
+          "description": "Master sound volume between 0 and 1."
+        },
+        "soundMuted": {
+          "type": "boolean",
+          "description": "Whether table audio effects are muted."
+        },
+        "matchesPlayed": {
+          "type": "number",
+          "description": "Total completed matches."
+        },
+        "matchesWon": {
+          "type": "number",
+          "description": "Total matches won."
+        },
+        "sixLoves": {
+          "type": "number",
+          "description": "Total 6-0 Six-Love victories achieved."
+        },
+        "brukUps": {
+          "type": "number",
+          "description": "Total Bruk-up sessions experienced."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "parish",
+        "favoriteCall",
+        "defaultSlamIntensity",
+        "soundVolume",
+        "soundMuted",
+        "matchesPlayed",
+        "matchesWon",
+        "sixLoves",
+        "brukUps",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MatchRecord": {
+      "title": "MatchRecord",
+      "description": "Summary record of a completed domino match owned by a player.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who played the match."
+        },
+        "ruleMode": {
+          "type": "string",
+          "enum": ["partner", "cutthroat", "brukup"],
+          "description": "Ruleset played in the match."
+        },
+        "playStyle": {
+          "type": "string",
+          "enum": ["solo", "local-pass", "online"],
+          "description": "Mode played (Solo vs AI, Pass & Play, or Online)."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["win", "loss", "brukup"],
+          "description": "Match result from the player's perspective."
+        },
+        "targetScore": {
+          "type": "number",
+          "description": "Match target score (3 or 6)."
+        },
+        "isSixLove": {
+          "type": "boolean",
+          "description": "Whether the match ended in a 6-0 Six-Love."
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the match completed."
+        }
+      },
+      "required": [
+        "ownerId",
+        "ruleMode",
+        "playStyle",
+        "outcome",
+        "targetScore",
+        "isSixLove",
+        "playedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner-scoped player profile, settings, and lifetime statistics."
+    },
+    "/users/{userId}/matchHistory/{matchId}": {
+      "schema": { "$ref": "#/entities/MatchRecord" },
+      "description": "Private owner-scoped completed match history entries."
+    }
+  }
+}

@@ -384,7 +384,10 @@ async function bootstrap(): Promise<void> {
         leaveCurrentRoom(conn, true);
         const playerName = sanitizeName(msg.playerName, 'Player 1');
         conn.playerName = playerName;
-        const ruleMode: GameRuleMode = msg.ruleMode === 'cutthroat' ? 'cutthroat' : 'partner';
+        const ruleMode: GameRuleMode =
+          msg.ruleMode === 'cutthroat' || msg.ruleMode === 'brukup'
+            ? msg.ruleMode
+            : 'partner';
         const targetScore: 6 | 3 = msg.targetScore === 3 ? 3 : 6;
         const isPublic = msg.isPublic !== false;
         const fillWithBots = msg.fillWithBots !== false;
@@ -510,7 +513,11 @@ async function bootstrap(): Promise<void> {
       if (type === 'update_room_options') {
         if (room.match || room.hostSessionId !== conn.sessionId) return;
         if (typeof msg.fillWithBots === 'boolean') room.fillWithBots = msg.fillWithBots;
-        if (msg.ruleMode === 'partner' || msg.ruleMode === 'cutthroat') {
+        if (
+          msg.ruleMode === 'partner' ||
+          msg.ruleMode === 'cutthroat' ||
+          msg.ruleMode === 'brukup'
+        ) {
           room.ruleMode = msg.ruleMode;
         }
         if (msg.targetScore === 6 || msg.targetScore === 3) {

@@ -1,9 +1,28 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Component, useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { soundEngine } from './audio/dominoSoundEngine';
+import { AppBanner } from './components/AppBanner';
 import { GameTableView } from './components/GameTableView';
-import { HomeView, type LocalStats } from './components/HomeView';
+import { HomeScreen } from './components/HomeScreen';
+import { LoginScreen } from './components/LoginScreen';
+import { MenuScreen } from './components/MenuScreen';
 import { OnlineLobbyView } from './components/OnlineLobbyView';
+import { ProfileScreen } from './components/ProfileScreen';
 import { RulesModal } from './components/RulesModal';
+import { SettingsScreen } from './components/SettingsScreen';
+import {
+  auth,
+  clampDisplayName,
+  clampFavoriteCall,
+  clampParish,
+  loadOrCreateUserProfile,
+  recordMatchOutcomeToCloud,
+  signInWithGooglePopup,
+  signOutAccount,
+  updateUserAudioPreferences,
+  updateUserProfileDetails,
+  type PlayerProfile,
+} from './firebase';
 import {
   MultiplayerClient,
   type OnlineRoomSnapshot,
@@ -31,51 +50,107 @@ import type {
   TableEmote,
 } from './shared/dominoTypes';
 
-type AppScreen = 'home' | 'local-game' | 'online-lobby' | 'online-game';
+type AppScreen =
+  | 'login'
+  | 'home'
+  | 'menu'
+  | 'online-lobby'
+  | 'local-game'
+  | 'online-game'
+  | 'profile'
+  | 'settings';
 
-const STATS_KEY = 'sixlove_local_stats_v1';
-const NAME_KEY = 'sixlove_player_name_v1';
+const GUEST_PROFILE_KEY = 'sixlove_guest_profile_v2';
 
-function loadStats(): LocalStats {
+function loadGuestProfile(): PlayerProfile | null {
   try {
-    const raw = localStorage.getItem(STATS_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return {
-        matchesPlayed: Number(parsed.matchesPlayed) || 0,
-        matchesWon: Number(parsed.matchesWon) || 0,
-        sixLoves: Number(parsed.sixLoves) || 0,
-      };
-    }
+    const raw = localStorage.getItem(GUEST_PROFILE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed.displayName !== 'string') return null;
+    return {
+      uid: 'guest-local',
+      displayName: clampDisplayName(parsed.displayName),
+      parish: clampParish(parsed.parish || 'Kingston'),
+      favoriteCall: clampFavoriteCall(parsed.favoriteCall || 'Buss a Bone!'),
+      defaultSlamIntensity:
+        parsed.defaultSlamIntensity === 'soft' || parsed.defaultSlamIntensity === 'firm'
+          ? parsed.defaultSlamIntensity
+          : 'slam',
+      soundVolume: typeof parsed.soundVolume === 'number' ? parsed.soundVolume : 0.85,
+      soundMuted: Boolean(parsed.soundMuted),
+      matchesPlayed: Number(parsed.matchesPlayed) || 0,
+      matchesWon: Number(parsed.matchesWon) || 0,
+      sixLoves: Number(parsed.sixLoves) || 0,
+      brukUps: Number(parsed.brukUps) || 0,
+      isGuest: true,
+    };
   } catch {
-    // ignore storage errors
+    return null;
   }
-  return { matchesPlayed: 0, matchesWon: 0, sixLoves: 0 };
 }
 
-function saveStats(stats: LocalStats): void {
+function saveGuestProfile(profile: PlayerProfile): void {
   try {
-    localStorage.setItem(STATS_KEY, JSON.stringify(stats));
+    localStorage.setItem(GUEST_PROFILE_KEY, JSON.stringify(profile));
   } catch {
-    // ignore storage errors
+    // ignore storage failures
   }
 }
 
-export default function App() {
-  const [screen, setScreen] = useState<AppScreen>('home');
-  const [playerName, setPlayerName] = useState<string>(() => {
-    try {
-      return localStorage.getItem(NAME_KEY) || 'You';
-    } catch {
-      return 'You';
+class AppErrorBoundary extends Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || 'Unexpected error occurred.' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#130E0B] p-6 text-center text-amber-50">
+          <h1 className="font-display text-2xl font-bold text-amber-300">
+            Something went wrong
+          </h1>
+          <p className="mt-2 max-w-md text-xs text-amber-100/75 break-words">
+            {this.state.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="mt-5 min-h-[44px] rounded-xl bg-amber-500 px-5 text-sm font-bold text-[#18100A] cursor-pointer"
+          >
+            Return to App
+          </button>
+        </div>
+      );
     }
-  });
-  const [stats, setStats] = useState<LocalStats>(loadStats);
-  const [muted, setMuted] = useState(false);
+    return this.props.children;
+  }
+}
+
+function SixLoveApp() {
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [profile, setProfile] = useState<PlayerProfile | null>(null);
+
+  const [screen, setScreen] = useState<AppScreen>('login');
+  const [returnScreen, setReturnScreen] = useState<AppScreen>('home');
+
   const [rulesOpen, setRulesOpen] = useState(false);
   const [slamShakeKey, setSlamShakeKey] = useState(0);
   const [activeShout, setActiveShout] = useState<TableEmote | null>(null);
   const shoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRegOverridesRef = useRef<{ displayName?: string; parish?: string } | undefined>(
+    undefined
+  );
 
   // Local Match State
   const [localPlayStyle, setLocalPlayStyle] = useState<'solo' | 'local-pass'>('solo');
@@ -86,20 +161,167 @@ export default function App() {
 
   // Online Multiplayer State
   const mpClientRef = useRef<MultiplayerClient | null>(null);
-  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>(
+    'disconnected'
+  );
   const [publicRooms, setPublicRooms] = useState<OnlineRoomSummary[]>([]);
   const [onlineRoom, setOnlineRoom] = useState<OnlineRoomSnapshot | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [initialInviteCode, setInitialInviteCode] = useState<string>('');
 
-  const handlePlayerNameChange = (name: string) => {
-    setPlayerName(name);
+  // Keep a ref to latest profile so async callbacks always see current data
+  const profileRef = useRef<PlayerProfile | null>(profile);
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+
+  // Sync sound engine whenever profile audio preferences change
+  useEffect(() => {
+    if (!profile) return;
+    soundEngine.setMuted(profile.soundMuted);
+    soundEngine.setVolume(profile.soundVolume);
+  }, [profile]);
+
+  // Check URL for ?room=CODE invite link
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('room');
+    if (code && code.trim().length > 0) {
+      setInitialInviteCode(code.trim().toUpperCase());
+    }
+  }, []);
+
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        setAuthLoading(true);
+        try {
+          const loaded = await loadOrCreateUserProfile(
+            user,
+            pendingRegOverridesRef.current
+          );
+          pendingRegOverridesRef.current = undefined;
+          setProfile(loaded);
+          setAuthError(null);
+          setScreen((prev) =>
+            prev === 'login' ? (initialInviteCode ? 'online-lobby' : 'home') : prev
+          );
+        } catch (err) {
+          setAuthError(
+            err instanceof Error ? err.message : 'Unable to load your profile.'
+          );
+        } finally {
+          setAuthLoading(false);
+          setAuthReady(true);
+        }
+      } else {
+        setAuthReady(true);
+      }
+    });
+    return unsubscribe;
+  }, [initialInviteCode]);
+
+  const handleGoogleAuth = async (overrides?: {
+    displayName?: string;
+    parish?: string;
+  }) => {
+    soundEngine.unlock();
+    setAuthError(null);
+    setAuthLoading(true);
+    pendingRegOverridesRef.current = overrides;
     try {
-      localStorage.setItem(NAME_KEY, name);
-    } catch {
-      // ignore
+      await signInWithGooglePopup();
+    } catch (err) {
+      pendingRegOverridesRef.current = undefined;
+      const msg = err instanceof Error ? err.message : 'Sign-in failed.';
+      setAuthError(
+        msg.includes('popup-closed-by-user')
+          ? 'Sign-in popup was closed. Try again or continue as Guest.'
+          : msg
+      );
+      setAuthLoading(false);
     }
   };
+
+  const handleGuestContinue = (name: string, parish: string) => {
+    soundEngine.unlock();
+    const existing = loadGuestProfile();
+    const guest: PlayerProfile = existing
+      ? {
+          ...existing,
+          displayName: name !== 'Yard Player' ? clampDisplayName(name) : existing.displayName,
+          parish: parish ? clampParish(parish) : existing.parish,
+        }
+      : {
+          uid: 'guest-local',
+          displayName: clampDisplayName(name),
+          parish: clampParish(parish),
+          favoriteCall: 'Buss a Bone!',
+          defaultSlamIntensity: 'slam',
+          soundVolume: 0.85,
+          soundMuted: false,
+          matchesPlayed: 0,
+          matchesWon: 0,
+          sixLoves: 0,
+          brukUps: 0,
+          isGuest: true,
+        };
+    saveGuestProfile(guest);
+    setProfile(guest);
+    setScreen(initialInviteCode ? 'online-lobby' : 'home');
+  };
+
+  const handleSignOut = async () => {
+    mpClientRef.current?.leaveRoom();
+    setOnlineRoom(null);
+    setLocalMatch(null);
+    if (!profile?.isGuest) {
+      await signOutAccount();
+    }
+    setProfile(null);
+    setScreen('login');
+  };
+
+  const handleSaveProfile = async (updates: {
+    displayName: string;
+    parish: string;
+    favoriteCall: string;
+  }) => {
+    if (!profile) return;
+    const next: PlayerProfile = {
+      ...profile,
+      displayName: clampDisplayName(updates.displayName),
+      parish: clampParish(updates.parish),
+      favoriteCall: clampFavoriteCall(updates.favoriteCall),
+    };
+    setProfile(next);
+    if (next.isGuest) {
+      saveGuestProfile(next);
+    } else {
+      await updateUserProfileDetails(next.uid, updates);
+    }
+  };
+
+  const persistAudioPrefs = useCallback(
+    (patch: Partial<Pick<PlayerProfile, 'soundMuted' | 'soundVolume' | 'defaultSlamIntensity'>>) => {
+      setProfile((prev) => {
+        if (!prev) return prev;
+        const next: PlayerProfile = { ...prev, ...patch };
+        if (next.isGuest) {
+          saveGuestProfile(next);
+        } else {
+          updateUserAudioPreferences(next.uid, {
+            defaultSlamIntensity: next.defaultSlamIntensity,
+            soundVolume: next.soundVolume,
+            soundMuted: next.soundMuted,
+          }).catch(() => {});
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const triggerShout = useCallback((emote: TableEmote) => {
     setActiveShout(emote);
@@ -118,35 +340,41 @@ export default function App() {
   }, []);
 
   const recordStatsIfMatchEnded = useCallback(
-    (match: Pick<MatchState, 'id' | 'status' | 'roundSummary'>, viewerSeat: number) => {
+    (
+      match: Pick<MatchState, 'id' | 'status' | 'roundSummary' | 'ruleMode' | 'targetScore'>,
+      viewerSeat: number,
+      playStyle: PlayStyleMode
+    ) => {
       if (match.status !== 'match-over' || !match.roundSummary) return;
       const key = `${match.id}-${match.roundSummary.roundNumber}`;
       if (recordedMatchIdRef.current === key) return;
       recordedMatchIdRef.current = key;
 
-      const won = match.roundSummary.winnerSeats.includes(viewerSeat);
-      setStats((prev) => {
-        const next: LocalStats = {
-          matchesPlayed: prev.matchesPlayed + 1,
-          matchesWon: prev.matchesWon + (won ? 1 : 0),
-          sixLoves: prev.sixLoves + (won && match.roundSummary?.isSixLove ? 1 : 0),
-        };
-        saveStats(next);
-        return next;
-      });
+      const currentProfile = profileRef.current;
+      if (!currentProfile) return;
+
+      const outcome: 'win' | 'loss' | 'brukup' = match.roundSummary.isBrukUp
+        ? 'brukup'
+        : match.roundSummary.winnerSeats.includes(viewerSeat)
+        ? 'win'
+        : 'loss';
+
+      recordMatchOutcomeToCloud(currentProfile, {
+        matchId: `${match.id}_${Date.now()}`,
+        ruleMode: match.ruleMode,
+        playStyle,
+        outcome,
+        targetScore: match.targetScore,
+        isSixLove: match.roundSummary.isSixLove,
+      })
+        .then((updated) => {
+          setProfile(updated);
+          if (updated.isGuest) saveGuestProfile(updated);
+        })
+        .catch(() => {});
     },
     []
   );
-
-  // Check URL for ?room=CODE invite link on initial load
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('room');
-    if (code && code.trim().length > 0) {
-      setInitialInviteCode(code.trim().toUpperCase());
-      setScreen('online-lobby');
-    }
-  }, []);
 
   // Initialize WebSocket client when entering online screens
   useEffect(() => {
@@ -177,7 +405,10 @@ export default function App() {
                 setTimeout(() => {
                   if (ev.isSixLove) {
                     soundEngine.playSixLoveHorn();
-                  } else if (snapshot.match?.roundSummary?.reason === 'blocked') {
+                  } else if (
+                    snapshot.match?.roundSummary?.reason === 'blocked' ||
+                    snapshot.match?.roundSummary?.isBrukUp
+                  ) {
                     soundEngine.playBlockedGame();
                   } else {
                     soundEngine.playDominoVictory();
@@ -186,7 +417,7 @@ export default function App() {
               }
             }
             if (snapshot.match.status === 'match-over') {
-              recordStatsIfMatchEnded(snapshot.match, snapshot.seat);
+              recordStatsIfMatchEnded(snapshot.match, snapshot.seat, 'online');
             }
           } else {
             setScreen('online-lobby');
@@ -203,7 +434,6 @@ export default function App() {
     mpClientRef.current.connect();
   }, [screen, triggerShout, triggerSlamFeedback, recordStatsIfMatchEnded]);
 
-  // Cleanup WebSocket on unmount
   useEffect(() => {
     return () => {
       mpClientRef.current?.disconnect();
@@ -217,7 +447,6 @@ export default function App() {
     const activeSeat = localMatch.currentTurn;
     const activePlayer = localMatch.players[activeSeat];
     if (!activePlayer.isBot) {
-      // In Pass & Play, switch viewer seat & raise privacy curtain if seat changed
       if (localPlayStyle === 'local-pass' && activeSeat !== localViewerSeat) {
         setLocalViewerSeat(activeSeat);
         setPrivacyLockedForSeat(activeSeat);
@@ -243,7 +472,7 @@ export default function App() {
               }
             }, 260);
             if (res.nextState.status === 'match-over') {
-              recordStatsIfMatchEnded(res.nextState, 0);
+              recordStatsIfMatchEnded(res.nextState, 0, localPlayStyle);
             }
           }
           return res.nextState;
@@ -261,12 +490,14 @@ export default function App() {
             setTimeout(() => {
               if (res.nextState.roundSummary?.isSixLove) {
                 soundEngine.playSixLoveHorn();
+              } else if (res.nextState.roundSummary?.isBrukUp) {
+                soundEngine.playBlockedGame();
               } else {
                 soundEngine.playDominoVictory();
               }
             }, 260);
             if (res.nextState.status === 'match-over') {
-              recordStatsIfMatchEnded(res.nextState, 0);
+              recordStatsIfMatchEnded(res.nextState, 0, localPlayStyle);
             }
           }
           return res.nextState;
@@ -284,12 +515,6 @@ export default function App() {
     recordStatsIfMatchEnded,
   ]);
 
-  const handleToggleMute = () => {
-    const next = !muted;
-    setMuted(next);
-    soundEngine.setMuted(next);
-  };
-
   // Start Local Game (Solo or Pass & Play)
   const handleStartLocalGame = (opts: {
     playStyle: 'solo' | 'local-pass';
@@ -304,8 +529,6 @@ export default function App() {
     const players: SeatPlayer[] = [];
     let botCursor = 0;
 
-    // Seat humans cleanly: in 2-player Partner mode, seat humans on opposite teams (Seats 0 & 1)
-    // so they compete head-to-head with AI partners, or Seats 0,1,2,3 as count grows
     for (let seat = 0; seat < 4; seat++) {
       if (seat < opts.humanCount) {
         players.push({
@@ -354,7 +577,17 @@ export default function App() {
     setScreen('local-game');
   };
 
-  // Local Human Play Tile
+  const handleQuickDeal = () => {
+    const name = profile?.displayName || 'You';
+    handleStartLocalGame({
+      playStyle: 'solo',
+      ruleMode: 'partner',
+      targetScore: 6,
+      humanCount: 1,
+      playerNames: [name, 'Buju', 'Rasta Roy', 'Miss Pat'],
+    });
+  };
+
   const handleLocalPlayTile = (
     tileId: string,
     end: BoardEnd,
@@ -371,17 +604,18 @@ export default function App() {
       setTimeout(() => {
         if (res.nextState.roundSummary?.isSixLove) {
           soundEngine.playSixLoveHorn();
+        } else if (res.nextState.roundSummary?.isBrukUp) {
+          soundEngine.playBlockedGame();
         } else {
           soundEngine.playDominoVictory();
         }
       }, 260);
       if (res.nextState.status === 'match-over') {
-        recordStatsIfMatchEnded(res.nextState, 0);
+        recordStatsIfMatchEnded(res.nextState, 0, localPlayStyle);
       }
     }
   };
 
-  // Local Human Pass
   const handleLocalPass = () => {
     if (!localMatch) return;
     const res = applyPassTurn(localMatch, localViewerSeat);
@@ -399,7 +633,7 @@ export default function App() {
         }
       }, 260);
       if (res.nextState.status === 'match-over') {
-        recordStatsIfMatchEnded(res.nextState, 0);
+        recordStatsIfMatchEnded(res.nextState, 0, localPlayStyle);
       }
     }
   };
@@ -449,19 +683,83 @@ export default function App() {
     });
   };
 
+  // Navigate to Profile or Settings while remembering where to return
+  const openOverlayScreen = (target: 'profile' | 'settings') => {
+    if (screen === target) {
+      setScreen(returnScreen);
+      return;
+    }
+    if (screen !== 'profile' && screen !== 'settings' && screen !== 'login') {
+      setReturnScreen(screen);
+    }
+    setScreen(target);
+  };
+
+  // Initial Firebase auth bootstrap splash
+  if (!authReady) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#130E0B] text-amber-200/80 text-sm font-medium">
+        Loading Six-Love...
+      </div>
+    );
+  }
+
+  // Login / Register Entry Screen (NO persistent banner)
+  if (!profile || screen === 'login') {
+    return (
+      <LoginScreen
+        loading={authLoading}
+        errorMsg={authError}
+        onGoogleAuth={handleGoogleAuth}
+        onGuestContinue={handleGuestContinue}
+      />
+    );
+  }
+
   const activeLocalPublicView: PublicMatchView | null = localMatch
     ? toPublicMatchView(localMatch, localViewerSeat)
     : null;
 
+  const bannerSection =
+    screen === 'local-game' || screen === 'online-game' ? 'game' : screen;
+
+  const bannerTitle =
+    screen === 'menu'
+      ? 'Menu'
+      : screen === 'online-lobby'
+      ? 'Online'
+      : screen === 'profile'
+      ? 'Profile'
+      : screen === 'settings'
+      ? 'Settings'
+      : 'Six-Love';
+
   return (
-    <>
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#130E0B]">
+      {/* Persistent Top Banner on EVERY screen after Login/Register */}
+      <AppBanner
+        profile={profile}
+        centerLabel={bannerTitle}
+        activeSection={bannerSection}
+        onOpenProfile={() => openOverlayScreen('profile')}
+        onOpenSettings={() => openOverlayScreen('settings')}
+        onTapBrand={() => {
+          if (screen === 'local-game' || screen === 'online-game') return;
+          setScreen('home');
+        }}
+      />
+
       {screen === 'home' && (
-        <HomeView
-          playerName={playerName}
-          onPlayerNameChange={handlePlayerNameChange}
-          stats={stats}
-          muted={muted}
-          onToggleMute={handleToggleMute}
+        <HomeScreen
+          profile={profile}
+          onQuickDeal={handleQuickDeal}
+          onOpenMenu={() => setScreen('menu')}
+        />
+      )}
+
+      {screen === 'menu' && (
+        <MenuScreen
+          playerName={profile.displayName}
           onStartLocalGame={handleStartLocalGame}
           onOpenOnlineLobby={() => {
             soundEngine.unlock();
@@ -472,38 +770,14 @@ export default function App() {
             soundEngine.unlock();
             setRulesOpen(true);
           }}
-        />
-      )}
-
-      {screen === 'local-game' && activeLocalPublicView && (
-        <GameTableView
-          match={activeLocalPublicView}
-          playStyle={localPlayStyle}
-          slamShakeKey={slamShakeKey}
-          activeShout={activeShout}
-          muted={muted}
-          privacyLockedForSeat={privacyLockedForSeat}
-          onUnlockPrivacy={() => setPrivacyLockedForSeat(null)}
-          onToggleMute={handleToggleMute}
-          onOpenRules={() => setRulesOpen(true)}
-          onPlayTile={handleLocalPlayTile}
-          onPassTurn={handleLocalPass}
-          onNextRound={handleLocalNextRound}
-          onRematch={handleLocalRematch}
-          onSendCall={handleLocalCall}
-          onLeave={() => {
-            setLocalMatch(null);
-            setPrivacyLockedForSeat(null);
-            setScreen('home');
-          }}
+          onBackHome={() => setScreen('home')}
         />
       )}
 
       {screen === 'online-lobby' && (
         <OnlineLobbyView
           connectionStatus={wsStatus}
-          playerName={playerName}
-          onPlayerNameChange={handlePlayerNameChange}
+          playerName={profile.displayName}
           publicRooms={publicRooms}
           activeRoom={onlineRoom}
           errorMsg={onlineError}
@@ -529,9 +803,31 @@ export default function App() {
             soundEngine.unlock();
             mpClientRef.current?.startMatch();
           }}
-          onBackHome={() => {
+          onBackMenu={() => {
             mpClientRef.current?.leaveRoom();
             setOnlineRoom(null);
+            setScreen('menu');
+          }}
+        />
+      )}
+
+      {screen === 'local-game' && activeLocalPublicView && (
+        <GameTableView
+          match={activeLocalPublicView}
+          playStyle={localPlayStyle}
+          defaultSlamIntensity={profile.defaultSlamIntensity}
+          slamShakeKey={slamShakeKey}
+          activeShout={activeShout}
+          privacyLockedForSeat={privacyLockedForSeat}
+          onUnlockPrivacy={() => setPrivacyLockedForSeat(null)}
+          onPlayTile={handleLocalPlayTile}
+          onPassTurn={handleLocalPass}
+          onNextRound={handleLocalNextRound}
+          onRematch={handleLocalRematch}
+          onSendCall={handleLocalCall}
+          onLeave={() => {
+            setLocalMatch(null);
+            setPrivacyLockedForSeat(null);
             setScreen('home');
           }}
         />
@@ -541,14 +837,12 @@ export default function App() {
         <GameTableView
           match={onlineRoom.match}
           playStyle={'online' as PlayStyleMode}
+          defaultSlamIntensity={profile.defaultSlamIntensity}
           roomCode={onlineRoom.code}
           slamShakeKey={slamShakeKey}
           activeShout={activeShout}
-          muted={muted}
           privacyLockedForSeat={null}
           onUnlockPrivacy={() => {}}
-          onToggleMute={handleToggleMute}
-          onOpenRules={() => setRulesOpen(true)}
           onPlayTile={(tileId, end, intensity) =>
             mpClientRef.current?.playTile(tileId, end, intensity)
           }
@@ -564,7 +858,39 @@ export default function App() {
         />
       )}
 
+      {screen === 'profile' && (
+        <ProfileScreen
+          profile={profile}
+          onSaveProfile={handleSaveProfile}
+          onSignOut={handleSignOut}
+          onBack={() => setScreen(returnScreen)}
+        />
+      )}
+
+      {screen === 'settings' && (
+        <SettingsScreen
+          muted={profile.soundMuted}
+          volume={profile.soundVolume}
+          defaultSlamIntensity={profile.defaultSlamIntensity}
+          onToggleMute={() => persistAudioPrefs({ soundMuted: !profile.soundMuted })}
+          onVolumeChange={(soundVolume) => persistAudioPrefs({ soundVolume })}
+          onDefaultSlamChange={(defaultSlamIntensity) =>
+            persistAudioPrefs({ defaultSlamIntensity })
+          }
+          onOpenRules={() => setRulesOpen(true)}
+          onBack={() => setScreen(returnScreen)}
+        />
+      )}
+
       {rulesOpen && <RulesModal onClose={() => setRulesOpen(false)} />}
-    </>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AppErrorBoundary>
+      <SixLoveApp />
+    </AppErrorBoundary>
   );
 }

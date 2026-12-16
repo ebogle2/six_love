@@ -26,7 +26,16 @@ export const RoundModal: React.FC<RoundModalProps> = ({
   onRematch,
   onExit,
 }) => {
-  const headline = summary.isSixLove
+  const ruleLabel =
+    ruleMode === 'partner'
+      ? 'Partner 2v2'
+      : ruleMode === 'brukup'
+      ? 'Bruk-up'
+      : 'Cut-Throat';
+
+  const headline = summary.isBrukUp
+    ? 'BRUK-UP! Session Broken Up'
+    : summary.isSixLove
     ? 'SIX-LOVE! 6–0 Clean Sweep'
     : summary.isMatchOver
     ? `${summary.winnerName} Wins the Match`
@@ -36,7 +45,9 @@ export const RoundModal: React.FC<RoundModalProps> = ({
     ? `Domino! ${summary.winnerName}`
     : `Blocked Count — ${summary.winnerName}`;
 
-  const subline = summary.isSixLove
+  const subline = summary.isBrukUp
+    ? `All 4 players won at least one game before anyone reached ${targetScore} — the session ends in a Bruk-up.`
+    : summary.isSixLove
     ? 'Total yard dominance — not a single game conceded.'
     : summary.reason === 'domino'
     ? `Round ${summary.roundNumber} cleared with an empty hand.`
@@ -51,12 +62,12 @@ export const RoundModal: React.FC<RoundModalProps> = ({
       aria-modal="true"
       aria-label={headline}
     >
-      <div className="w-full max-w-2xl rounded-2xl border border-amber-300/20 bg-[#1B1410] p-6 sm:p-7 shadow-2xl">
+      <div className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl border border-amber-300/20 bg-[#1B1410] p-5 sm:p-7 shadow-2xl">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 border-b border-amber-100/10 pb-5">
           <div>
             <p className="text-xs font-medium text-amber-400">
-              {ruleMode === 'partner' ? 'Partner 2v2' : 'Cut-Throat'} · First to {targetScore}
+              {ruleLabel} · First to {targetScore}
             </p>
             <h2 className="mt-1 font-display text-2xl sm:text-3xl font-bold tracking-tight text-amber-50">
               {headline}

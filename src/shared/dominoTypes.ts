@@ -1,4 +1,4 @@
-export type GameRuleMode = 'partner' | 'cutthroat';
+export type GameRuleMode = 'partner' | 'cutthroat' | 'brukup';
 
 export type PlayStyleMode = 'solo' | 'local-pass' | 'online';
 
@@ -47,12 +47,13 @@ export interface LastAction {
 export interface RoundSummary {
   roundNumber: number;
   reason: 'domino' | 'blocked';
-  winnerSeats: number[]; // 1 seat in cutthroat, 2 seats in partner, [] on draw
+  winnerSeats: number[]; // 1 seat in cutthroat/brukup, 2 seats in partner, [] on draw
   winnerTeam: 0 | 1 | null;
   winnerName: string;
   isDraw: boolean;
   isMatchOver: boolean;
   isSixLove: boolean;
+  isBrukUp: boolean;
   revealedHands: Tile[][];
   pipCounts: number[];
   teamPipTotals: [number, number];

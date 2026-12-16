@@ -500,6 +500,7 @@ function finalizeRound(
 
   let isMatchOver = false;
   let isSixLove = false;
+  let isBrukUp = false;
 
   if (state.ruleMode === 'partner') {
     const maxScore = Math.max(nextTeamScores[0], nextTeamScores[1]);
@@ -514,6 +515,13 @@ function finalizeRound(
       isMatchOver = true;
       const othersAllZero = nextPlayerScores.filter((s) => s === 0).length === 3;
       isSixLove = state.targetScore === 6 && othersAllZero;
+    } else if (
+      state.ruleMode === 'brukup' &&
+      nextPlayerScores.every((score) => score >= 1)
+    ) {
+      // Bruk-up: every player won at least one game before anyone reached targetScore
+      isMatchOver = true;
+      isBrukUp = true;
     }
   }
 
@@ -526,6 +534,7 @@ function finalizeRound(
     isDraw,
     isMatchOver,
     isSixLove,
+    isBrukUp,
     revealedHands: state.hands,
     pipCounts,
     teamPipTotals,
