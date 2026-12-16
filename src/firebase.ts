@@ -14,6 +14,7 @@ import {
   getDocs,
   getFirestore,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -22,6 +23,10 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import {
+  normalizeAvatarIcon,
+  type JamaicanAvatarIconId,
+} from './components/JamaicanAvatarIcon';
 import type { GameRuleMode, PlayStyleMode, SlamIntensity } from './shared/dominoTypes';
 
 const app = initializeApp(firebaseConfig);
@@ -51,12 +56,14 @@ export interface PlayerProfile {
   uid: string;
   displayName: string;
   parish: string;
+  avatarIcon: JamaicanAvatarIconId;
   favoriteCall: string;
   defaultSlamIntensity: SlamIntensity;
   soundVolume: number;
   soundMuted: boolean;
   matchesPlayed: number;
   matchesWon: number;
+  onlineWins: number;
   sixLoves: number;
   brukUps: number;
   isGuest?: boolean;
@@ -71,6 +78,17 @@ export interface MatchHistoryItem {
   targetScore: 3 | 6;
   isSixLove: boolean;
   playedAtMs: number;
+}
+
+export interface LeaderboardEntry {
+  uid: string;
+  displayName: string;
+  parish: string;
+  avatarIcon: JamaicanAvatarIconId;
+  onlineWins: number;
+  onlineMatches: number;
+  onlineSixLoves: number;
+  updatedAtMs: number;
 }
 
 export enum OperationType {
@@ -182,9 +200,14 @@ export async function loadOrCreateUserProfile(
       const data = snap.data();
       return {
         uid: user.uid,
-        displayName: typeof data.displayName === 'string' ? data.displayName : clampDisplayName(user.displayName || 'Yard Player'),
+        displayName:
+          typeof data.displayName === 'string'
+            ? data.displayName
+            : clampDisplayName(user.displayName || 'Yard Player'),
         parish: typeof data.parish === 'string' ? data.parish : 'Kingston',
-        favoriteCall: typeof data.favoriteCall === 'string' ? data.favoriteCall : 'Buss a Bone!',
+        avatarIcon: normalizeAvatarIcon(data.avatarIcon),
+        favoriteCall:
+          typeof data.favoriteCall === 'string' ? data.favoriteCall : 'Buss a Bone!',
         defaultSlamIntensity:
           data.defaultSlamIntensity === 'soft' || data.defaultSlamIntensity === 'firm'
             ? data.defaultSlamIntensity
@@ -193,6 +216,7 @@ export async function loadOrCreateUserProfile(
         soundMuted: Boolean(data.soundMuted),
         matchesPlayed: typeof data.matchesPlayed === 'number' ? data.matchesPlayed : 0,
         matchesWon: typeof data.matchesWon === 'number' ? data.matchesWon : 0,
+        onlineWins: typeof data.onlineWins === 'number' ? data.onlineWins : 0,
         sixLoves: typeof data.sixLoves === 'number' ? data.sixLoves : 0,
         brukUps: typeof data.brukUps === 'number' ? data.brukUps : 0,
       };
@@ -200,14 +224,18 @@ export async function loadOrCreateUserProfile(
 
     const initial: PlayerProfile = {
       uid: user.uid,
-      displayName: clampDisplayName(overrides?.displayName || user.displayName || 'Yard Player'),
+      displayName: clampDisplayName(
+        overrides?.displayName || user.displayName || 'Yard Player'
+      ),
       parish: clampParish(overrides?.parish || 'Kingston'),
+      avatarIcon: 'double-six',
       favoriteCall: 'Buss a Bone!',
       defaultSlamIntensity: 'slam',
       soundVolume: 0.85,
       soundMuted: false,
       matchesPlayed: 0,
       matchesWon: 0,
+      onlineWins: 0,
       sixLoves: 0,
       brukUps: 0,
     };
@@ -228,17 +256,39 @@ export async function updateUserProfileDetails(
   updates: {
     displayName: string;
     parish: string;
+    avatarIcon: JamaicanAvatarIconId;
     favoriteCall: string;
   }
 ): Promise<void> {
   const path = `users/${uid}`;
+  const cleanName = clampDisplayName(updates.displayName);
+  const cleanParish = clampParish(updates.parish);
+  const cleanIcon = normalizeAvatarIcon(updates.avatarIcon);
+  const cleanCall = clampFavoriteCall(updates.favoriteCall);
+
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      displayName: clampDisplayName(updates.displayName),
-      parish: clampParish(updates.parish),
-      favoriteCall: clampFavoriteCall(updates.favoriteCall),
+    const lbRef = doc(db, 'leaderboard', uid);
+    const lbSnap = await getDoc(lbRef);
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      displayName: cleanName,
+      parish: cleanParish,
+      avatarIcon: cleanIcon,
+      favoriteCall: cleanCall,
       updatedAt: serverTimestamp(),
     });
+
+    if (lbSnap.exists()) {
+      batch.update(lbRef, {
+        displayName: cleanName,
+        parish: cleanParish,
+        avatarIcon: cleanIcon,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -277,12 +327,18 @@ export async function recordMatchOutcomeToCloud(
     isSixLove: boolean;
   }
 ): Promise<PlayerProfile> {
-  const safeMatchId = entry.matchId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `m_${Date.now()}`;
+  const safeMatchId =
+    entry.matchId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || `m_${Date.now()}`;
+  const wonMatch = entry.outcome === 'win';
+  const wonOnline = entry.playStyle === 'online' && wonMatch;
+  const wonOnlineSixLove = wonOnline && entry.isSixLove;
+
   const nextProfile: PlayerProfile = {
     ...profile,
     matchesPlayed: profile.matchesPlayed + 1,
-    matchesWon: profile.matchesWon + (entry.outcome === 'win' ? 1 : 0),
-    sixLoves: profile.sixLoves + (entry.outcome === 'win' && entry.isSixLove ? 1 : 0),
+    matchesWon: profile.matchesWon + (wonMatch ? 1 : 0),
+    onlineWins: (profile.onlineWins || 0) + (wonOnline ? 1 : 0),
+    sixLoves: profile.sixLoves + (wonMatch && entry.isSixLove ? 1 : 0),
     brukUps: profile.brukUps + (entry.outcome === 'brukup' ? 1 : 0),
   };
 
@@ -298,6 +354,7 @@ export async function recordMatchOutcomeToCloud(
     batch.update(doc(db, 'users', uid), {
       matchesPlayed: nextProfile.matchesPlayed,
       matchesWon: nextProfile.matchesWon,
+      onlineWins: nextProfile.onlineWins,
       sixLoves: nextProfile.sixLoves,
       brukUps: nextProfile.brukUps,
       updatedAt: serverTimestamp(),
@@ -311,12 +368,90 @@ export async function recordMatchOutcomeToCloud(
       isSixLove: entry.isSixLove,
       playedAt: serverTimestamp(),
     });
+
+    if (entry.playStyle === 'online') {
+      const lbRef = doc(db, 'leaderboard', uid);
+      const lbSnap = await getDoc(lbRef);
+      const cleanName = clampDisplayName(profile.displayName);
+      const cleanParish = clampParish(profile.parish);
+      const cleanIcon = normalizeAvatarIcon(profile.avatarIcon);
+
+      if (lbSnap.exists()) {
+        const prev = lbSnap.data();
+        const prevMatches = typeof prev.onlineMatches === 'number' ? prev.onlineMatches : 0;
+        const prevWins = typeof prev.onlineWins === 'number' ? prev.onlineWins : 0;
+        const prevSixLoves =
+          typeof prev.onlineSixLoves === 'number' ? prev.onlineSixLoves : 0;
+
+        batch.update(lbRef, {
+          displayName: cleanName,
+          parish: cleanParish,
+          avatarIcon: cleanIcon,
+          onlineMatches: prevMatches + 1,
+          onlineWins: prevWins + (wonOnline ? 1 : 0),
+          onlineSixLoves: prevSixLoves + (wonOnlineSixLove ? 1 : 0),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(lbRef, {
+          uid,
+          displayName: cleanName,
+          parish: cleanParish,
+          avatarIcon: cleanIcon,
+          onlineMatches: 1,
+          onlineWins: wonOnline ? 1 : 0,
+          onlineSixLoves: wonOnlineSixLove ? 1 : 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, batchPath);
   }
 
   return nextProfile;
+}
+
+export async function fetchOnlineLeaderboard(maxEntries = 50): Promise<LeaderboardEntry[]> {
+  const path = 'leaderboard';
+  try {
+    const q = query(
+      collection(db, 'leaderboard'),
+      where('onlineWins', '>=', 0),
+      orderBy('onlineWins', 'desc'),
+      limit(Math.max(1, Math.min(100, maxEntries)))
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d): LeaderboardEntry => {
+        const data = d.data();
+        const ts = data.updatedAt;
+        const ms =
+          ts && typeof ts.toMillis === 'function' ? ts.toMillis() : Date.now();
+        return {
+          uid: String(data.uid ?? d.id),
+          displayName: clampDisplayName(String(data.displayName ?? 'Yard Player')),
+          parish: clampParish(String(data.parish ?? 'Kingston')),
+          avatarIcon: normalizeAvatarIcon(data.avatarIcon),
+          onlineWins: typeof data.onlineWins === 'number' ? data.onlineWins : 0,
+          onlineMatches: typeof data.onlineMatches === 'number' ? data.onlineMatches : 0,
+          onlineSixLoves:
+            typeof data.onlineSixLoves === 'number' ? data.onlineSixLoves : 0,
+          updatedAtMs: ms,
+        };
+      })
+      .sort((a, b) => {
+        if (b.onlineWins !== a.onlineWins) return b.onlineWins - a.onlineWins;
+        if (b.onlineSixLoves !== a.onlineSixLoves) {
+          return b.onlineSixLoves - a.onlineSixLoves;
+        }
+        return b.onlineMatches - a.onlineMatches;
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }
 
 export async function fetchRecentMatchHistory(uid: string): Promise<MatchHistoryItem[]> {

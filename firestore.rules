@@ -36,6 +36,19 @@ service cloud.firestore {
       return val is int && val >= 0 && val <= 1000000;
     }
 
+    function isValidAvatarIcon(val) {
+      return val in [
+        'double-six',
+        'doctor-bird',
+        'lion',
+        'palm-sun',
+        'ackee',
+        'jamaica-flag',
+        'sound-system',
+        'blue-mountain'
+      ];
+    }
+
     // Validation Blueprint: UserProfile (matches firebase-blueprint.json verbatim)
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -57,12 +70,14 @@ service cloud.firestore {
           'uid',
           'displayName',
           'parish',
+          'avatarIcon',
           'favoriteCall',
           'defaultSlamIntensity',
           'soundVolume',
           'soundMuted',
           'matchesPlayed',
           'matchesWon',
+          'onlineWins',
           'sixLoves',
           'brukUps',
           'createdAt',
@@ -72,12 +87,14 @@ service cloud.firestore {
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
         && data.parish is string && data.parish.size() >= 1 && data.parish.size() <= 32
+        && (!('avatarIcon' in data) || isValidAvatarIcon(data.avatarIcon))
         && data.favoriteCall is string && data.favoriteCall.size() >= 1 && data.favoriteCall.size() <= 32
         && data.defaultSlamIntensity in ['soft', 'firm', 'slam']
         && data.soundVolume is number && data.soundVolume >= 0 && data.soundVolume <= 1
         && data.soundMuted is bool
         && isNonNegIntCounter(data.matchesPlayed)
         && isNonNegIntCounter(data.matchesWon)
+        && (!('onlineWins' in data) || (isNonNegIntCounter(data.onlineWins) && data.onlineWins <= data.matchesWon))
         && isNonNegIntCounter(data.sixLoves)
         && isNonNegIntCounter(data.brukUps)
         && data.matchesWon <= data.matchesPlayed
@@ -121,6 +138,42 @@ service cloud.firestore {
         && data.playedAt is timestamp;
     }
 
+    // Validation Blueprint: LeaderboardEntry (public non-PII online standings)
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'parish',
+          'avatarIcon',
+          'onlineWins',
+          'onlineMatches',
+          'onlineSixLoves',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'parish',
+          'avatarIcon',
+          'onlineWins',
+          'onlineMatches',
+          'onlineSixLoves',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 24
+        && data.parish is string && data.parish.size() >= 1 && data.parish.size() <= 32
+        && isValidAvatarIcon(data.avatarIcon)
+        && isNonNegIntCounter(data.onlineWins)
+        && isNonNegIntCounter(data.onlineMatches)
+        && isNonNegIntCounter(data.onlineSixLoves)
+        && data.onlineWins <= data.onlineMatches
+        && data.onlineSixLoves <= data.onlineWins
+        && data.updatedAt is timestamp;
+    }
+
     // Collection: /users/{userId}
     match /users/{userId} {
       allow get: if isVerifiedUser() && isOwner(userId) && isValidId(userId);
@@ -133,6 +186,7 @@ service cloud.firestore {
         && isValidUserProfile(incoming())
         && incoming().matchesPlayed == 0
         && incoming().matchesWon == 0
+        && (!('onlineWins' in incoming()) || incoming().onlineWins == 0)
         && incoming().sixLoves == 0
         && incoming().brukUps == 0
         && incoming().createdAt == request.time
@@ -146,10 +200,11 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action 1: Update profile details
+          // Action 1: Update profile details and custom Jamaican icon
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName',
             'parish',
+            'avatarIcon',
             'favoriteCall',
             'updatedAt'
           ])
@@ -167,6 +222,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'matchesPlayed',
               'matchesWon',
+              'onlineWins',
               'sixLoves',
               'brukUps',
               'updatedAt'
@@ -174,6 +230,13 @@ service cloud.firestore {
             && incoming().matchesPlayed == existing().matchesPlayed + 1
             && incoming().matchesWon >= existing().matchesWon
             && incoming().matchesWon <= existing().matchesWon + 1
+            && (
+              !('onlineWins' in incoming())
+              || (!('onlineWins' in existing()) && incoming().onlineWins <= 1)
+              || ('onlineWins' in existing()
+                  && incoming().onlineWins >= existing().onlineWins
+                  && incoming().onlineWins <= existing().onlineWins + 1)
+            )
             && incoming().sixLoves >= existing().sixLoves
             && incoming().sixLoves <= existing().sixLoves + 1
             && incoming().brukUps >= existing().brukUps
@@ -197,6 +260,57 @@ service cloud.firestore {
         // Append-only terminal history records
         allow update, delete: if false;
       }
+    }
+
+    // Collection: /leaderboard/{userId} (Public online-wins standings, zero PII)
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId) && resource.data.onlineWins >= 0;
+      allow list: if resource.data.onlineWins >= 0;
+      allow delete: if false;
+
+      allow create: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().onlineWins <= 1
+        && incoming().onlineMatches <= 1
+        && incoming().onlineSixLoves <= 1
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(userId));
+
+      allow update: if isVerifiedUser()
+        && isOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Sync public display identity & custom icon
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'parish',
+            'avatarIcon',
+            'updatedAt'
+          ])
+          ||
+          // Action 2: Increment online standings by at most +1 per completed online match
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName',
+              'parish',
+              'avatarIcon',
+              'onlineWins',
+              'onlineMatches',
+              'onlineSixLoves',
+              'updatedAt'
+            ])
+            && incoming().onlineMatches == existing().onlineMatches + 1
+            && incoming().onlineWins >= existing().onlineWins
+            && incoming().onlineWins <= existing().onlineWins + 1
+            && incoming().onlineSixLoves >= existing().onlineSixLoves
+            && incoming().onlineSixLoves <= existing().onlineSixLoves + 1
+          )
+        );
     }
   }
 }

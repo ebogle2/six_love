@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Authenticated player profile, yard preferences, and lifetime dominoes statistics.",
+      "description": "Authenticated player profile, yard preferences, custom Jamaican icon, and lifetime dominoes statistics.",
       "type": "object",
       "properties": {
         "uid": {
@@ -23,6 +23,20 @@
           "minLength": 1,
           "maxLength": 32,
           "description": "Player chosen Jamaican parish or hometown."
+        },
+        "avatarIcon": {
+          "type": "string",
+          "enum": [
+            "double-six",
+            "doctor-bird",
+            "lion",
+            "palm-sun",
+            "ackee",
+            "jamaica-flag",
+            "sound-system",
+            "blue-mountain"
+          ],
+          "description": "Selected Jamaican-themed player avatar icon."
         },
         "favoriteCall": {
           "type": "string",
@@ -50,6 +64,10 @@
         "matchesWon": {
           "type": "number",
           "description": "Total matches won."
+        },
+        "onlineWins": {
+          "type": "number",
+          "description": "Total online multiplayer matches won."
         },
         "sixLoves": {
           "type": "number",
@@ -136,6 +154,73 @@
         "isSixLove",
         "playedAt"
       ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public online-wins standing for a verified player (contains zero PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Authentication user ID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Public player display name."
+        },
+        "parish": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "Player home parish."
+        },
+        "avatarIcon": {
+          "type": "string",
+          "enum": [
+            "double-six",
+            "doctor-bird",
+            "lion",
+            "palm-sun",
+            "ackee",
+            "jamaica-flag",
+            "sound-system",
+            "blue-mountain"
+          ],
+          "description": "Selected Jamaican-themed player avatar icon."
+        },
+        "onlineWins": {
+          "type": "number",
+          "description": "Total online multiplayer matches won."
+        },
+        "onlineMatches": {
+          "type": "number",
+          "description": "Total online multiplayer matches played."
+        },
+        "onlineSixLoves": {
+          "type": "number",
+          "description": "Total online 6-0 Six-Love wins."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest online match or profile sync."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "parish",
+        "avatarIcon",
+        "onlineWins",
+        "onlineMatches",
+        "onlineSixLoves",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -146,6 +231,10 @@
     "/users/{userId}/matchHistory/{matchId}": {
       "schema": { "$ref": "#/entities/MatchRecord" },
       "description": "Private owner-scoped completed match history entries."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public online-wins leaderboard entries (non-PII display fields only)."
     }
   }
 }

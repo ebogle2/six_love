@@ -4,6 +4,11 @@ import { soundEngine } from './audio/dominoSoundEngine';
 import { AppBanner } from './components/AppBanner';
 import { GameTableView } from './components/GameTableView';
 import { HomeScreen } from './components/HomeScreen';
+import {
+  normalizeAvatarIcon,
+  type JamaicanAvatarIconId,
+} from './components/JamaicanAvatarIcon';
+import { LeaderboardScreen } from './components/LeaderboardScreen';
 import { LoginScreen } from './components/LoginScreen';
 import { MenuScreen } from './components/MenuScreen';
 import { OnlineLobbyView } from './components/OnlineLobbyView';
@@ -60,6 +65,7 @@ type AppScreen =
   | 'local-game'
   | 'online-game'
   | 'profile'
+  | 'leaderboard'
   | 'settings';
 
 const GUEST_PROFILE_KEY = 'sixlove_guest_profile_v2';
@@ -74,6 +80,7 @@ function loadGuestProfile(): PlayerProfile | null {
       uid: 'guest-local',
       displayName: clampDisplayName(parsed.displayName),
       parish: clampParish(parsed.parish || 'Kingston'),
+      avatarIcon: normalizeAvatarIcon(parsed.avatarIcon),
       favoriteCall: clampFavoriteCall(parsed.favoriteCall || 'Buss a Bone!'),
       defaultSlamIntensity:
         parsed.defaultSlamIntensity === 'soft' || parsed.defaultSlamIntensity === 'firm'
@@ -83,6 +90,7 @@ function loadGuestProfile(): PlayerProfile | null {
       soundMuted: Boolean(parsed.soundMuted),
       matchesPlayed: Number(parsed.matchesPlayed) || 0,
       matchesWon: Number(parsed.matchesWon) || 0,
+      onlineWins: Number(parsed.onlineWins) || 0,
       sixLoves: Number(parsed.sixLoves) || 0,
       brukUps: Number(parsed.brukUps) || 0,
       isGuest: true,
@@ -260,12 +268,14 @@ function SixLoveApp() {
           uid: 'guest-local',
           displayName: clampDisplayName(name),
           parish: clampParish(parish),
+          avatarIcon: 'double-six',
           favoriteCall: 'Buss a Bone!',
           defaultSlamIntensity: 'slam',
           soundVolume: 0.85,
           soundMuted: false,
           matchesPlayed: 0,
           matchesWon: 0,
+          onlineWins: 0,
           sixLoves: 0,
           brukUps: 0,
           isGuest: true,
@@ -290,6 +300,7 @@ function SixLoveApp() {
   const handleSaveProfile = async (updates: {
     displayName: string;
     parish: string;
+    avatarIcon: JamaicanAvatarIconId;
     favoriteCall: string;
   }) => {
     if (!profile) return;
@@ -297,6 +308,7 @@ function SixLoveApp() {
       ...profile,
       displayName: clampDisplayName(updates.displayName),
       parish: clampParish(updates.parish),
+      avatarIcon: normalizeAvatarIcon(updates.avatarIcon),
       favoriteCall: clampFavoriteCall(updates.favoriteCall),
     };
     setProfile(next);
@@ -697,13 +709,18 @@ function SixLoveApp() {
     });
   };
 
-  // Navigate to Profile or Settings while remembering where to return
-  const openOverlayScreen = (target: 'profile' | 'settings') => {
+  // Navigate to Profile, Leaderboard, or Settings while remembering where to return
+  const openOverlayScreen = (target: 'profile' | 'leaderboard' | 'settings') => {
     if (screen === target) {
       setScreen(returnScreen);
       return;
     }
-    if (screen !== 'profile' && screen !== 'settings' && screen !== 'login') {
+    if (
+      screen !== 'profile' &&
+      screen !== 'leaderboard' &&
+      screen !== 'settings' &&
+      screen !== 'login'
+    ) {
       setReturnScreen(screen);
     }
     setScreen(target);
@@ -737,25 +754,14 @@ function SixLoveApp() {
   const bannerSection =
     screen === 'local-game' || screen === 'online-game' ? 'game' : screen;
 
-  const bannerTitle =
-    screen === 'menu'
-      ? 'Menu'
-      : screen === 'online-lobby'
-      ? 'Online'
-      : screen === 'profile'
-      ? 'Profile'
-      : screen === 'settings'
-      ? 'Settings'
-      : 'Six-Love';
-
   return (
     <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#130E0B]">
       {/* Persistent Top Banner on EVERY screen after Login/Register */}
       <AppBanner
         profile={profile}
-        centerLabel={bannerTitle}
         activeSection={bannerSection}
         onOpenProfile={() => openOverlayScreen('profile')}
+        onOpenLeaderboard={() => openOverlayScreen('leaderboard')}
         onOpenSettings={() => openOverlayScreen('settings')}
         onTapBrand={() => {
           if (screen === 'local-game' || screen === 'online-game') return;
@@ -883,6 +889,18 @@ function SixLoveApp() {
           profile={profile}
           onSaveProfile={handleSaveProfile}
           onSignOut={handleSignOut}
+          onBack={() => setScreen(returnScreen)}
+        />
+      )}
+
+      {screen === 'leaderboard' && (
+        <LeaderboardScreen
+          profile={profile}
+          onGoOnline={() => {
+            soundEngine.unlock();
+            setOnlineError(null);
+            setScreen('online-lobby');
+          }}
           onBack={() => setScreen(returnScreen)}
         />
       )}

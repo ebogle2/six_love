@@ -7,12 +7,18 @@ import {
   type PlayerProfile,
 } from '../firebase';
 import { JAMAICAN_CALLS } from '../shared/dominoTypes';
+import {
+  JAMAICAN_AVATAR_ICONS,
+  JamaicanAvatarIcon,
+  type JamaicanAvatarIconId,
+} from './JamaicanAvatarIcon';
 
 interface ProfileScreenProps {
   profile: PlayerProfile;
   onSaveProfile: (updates: {
     displayName: string;
     parish: string;
+    avatarIcon: JamaicanAvatarIconId;
     favoriteCall: string;
   }) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -27,6 +33,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 }) => {
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [parish, setParish] = useState(profile.parish);
+  const [avatarIcon, setAvatarIcon] = useState<JamaicanAvatarIconId>(profile.avatarIcon);
   const [favoriteCall, setFavoriteCall] = useState(profile.favoriteCall);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -36,8 +43,9 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   useEffect(() => {
     setDisplayName(profile.displayName);
     setParish(profile.parish);
+    setAvatarIcon(profile.avatarIcon);
     setFavoriteCall(profile.favoriteCall);
-  }, [profile.displayName, profile.parish, profile.favoriteCall]);
+  }, [profile.displayName, profile.parish, profile.avatarIcon, profile.favoriteCall]);
 
   useEffect(() => {
     if (profile.isGuest) {
@@ -68,6 +76,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
       await onSaveProfile({
         displayName: displayName.trim() || 'Yard Player',
         parish,
+        avatarIcon,
         favoriteCall,
       });
       setSavedNotice(true);
@@ -81,6 +90,10 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
     profile.matchesPlayed > 0
       ? Math.round((profile.matchesWon / profile.matchesPlayed) * 100)
       : 0;
+
+  const selectedIconMeta =
+    JAMAICAN_AVATAR_ICONS.find((item) => item.id === avatarIcon) ??
+    JAMAICAN_AVATAR_ICONS[0];
 
   return (
     <main className="flex-1 w-full overflow-y-auto bg-[#130E0B] text-amber-50">
@@ -96,12 +109,14 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
+            <JamaicanAvatarIcon iconId={avatarIcon} size="md" />
             <div className="min-w-0">
               <h1 className="font-display text-xl sm:text-2xl font-bold text-amber-50 truncate">
-                Player Profile
+                {profile.displayName}
               </h1>
-              <p className="text-xs text-amber-100/60">
-                {profile.isGuest ? 'Guest Session · Local Device' : 'Cloud Synced Yard Profile'}
+              <p className="text-xs text-amber-100/60 truncate">
+                {profile.parish} ·{' '}
+                {profile.isGuest ? 'Guest Session' : 'Cloud Synced Yard Profile'}
               </p>
             </div>
           </div>
@@ -117,17 +132,23 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </div>
 
         {/* Lifetime Stats Grid */}
-        <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <section className="grid grid-cols-2 sm:grid-cols-5 gap-3">
           <div className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
-            <div className="text-xs text-amber-100/60">Matches</div>
-            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-50">
-              {profile.matchesPlayed}
+            <div className="text-xs text-amber-100/60">Online Wins</div>
+            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-400">
+              {profile.onlineWins}
             </div>
           </div>
           <div className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
-            <div className="text-xs text-amber-100/60">Wins ({winRate}%)</div>
-            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-emerald-400">
+            <div className="text-xs text-amber-100/60">Total Wins ({winRate}%)</div>
+            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-50">
               {profile.matchesWon}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
+            <div className="text-xs text-amber-100/60">Matches</div>
+            <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-100/90">
+              {profile.matchesPlayed}
             </div>
           </div>
           <div className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
@@ -136,7 +157,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               {profile.sixLoves}
             </div>
           </div>
-          <div className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
+          <div className="col-span-2 sm:col-span-1 rounded-2xl border border-amber-100/12 bg-[#1B1410] p-4">
             <div className="text-xs text-amber-100/60">Bruk-ups</div>
             <div className="mt-1 font-mono text-2xl font-bold tabular-nums text-amber-200">
               {profile.brukUps}
@@ -145,14 +166,50 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </section>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Edit Profile Form */}
+          {/* Edit Profile & Jamaican Icon Form */}
           <form
             onSubmit={handleSubmit}
-            className="lg:col-span-6 rounded-2xl border border-amber-100/12 bg-[#1B1410] p-5 space-y-4"
+            className="lg:col-span-6 rounded-2xl border border-amber-100/12 bg-[#1B1410] p-5 space-y-5"
           >
             <h2 className="font-display text-base font-bold text-amber-50">
               Yard Identity
             </h2>
+
+            {/* Jamaican Icon Customizer */}
+            <div className="space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-amber-100/70">
+                  Jamaican Player Icon
+                </span>
+                <span className="text-xs text-amber-300 font-medium">
+                  {selectedIconMeta.label} · {selectedIconMeta.subtitle}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2.5">
+                {JAMAICAN_AVATAR_ICONS.map((icon) => {
+                  const selected = avatarIcon === icon.id;
+                  return (
+                    <button
+                      key={icon.id}
+                      type="button"
+                      onClick={() => setAvatarIcon(icon.id)}
+                      aria-pressed={selected}
+                      className={`flex flex-col items-center justify-center gap-1.5 rounded-xl border p-2.5 text-center transition-colors cursor-pointer min-h-[76px] ${
+                        selected
+                          ? 'border-amber-400 bg-amber-500/15 text-amber-100'
+                          : 'border-amber-100/10 bg-[#130E0B] text-amber-100/70 hover:border-amber-100/25 hover:text-amber-50'
+                      }`}
+                    >
+                      <JamaicanAvatarIcon iconId={icon.id} size="sm" />
+                      <span className="text-[10px] font-semibold leading-tight line-clamp-1">
+                        {icon.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <div>
               <label
@@ -233,13 +290,15 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
 
             {profile.isGuest ? (
               <p className="text-xs leading-relaxed text-amber-100/65">
-                Sign in with Google on the Login screen to sync your full match log across devices.
+                Sign in with Google on the Login screen to sync your full match log and online
+                wins to the leaderboard across devices.
               </p>
             ) : loadingHistory ? (
               <p className="text-xs text-amber-100/60">Loading match history...</p>
             ) : history.length === 0 ? (
               <p className="text-xs text-amber-100/60">
-                No completed matches recorded yet. Deal a game to start building your yard record.
+                No completed matches recorded yet. Deal a game to start building your yard
+                record.
               </p>
             ) : (
               <div className="divide-y divide-amber-100/8">
