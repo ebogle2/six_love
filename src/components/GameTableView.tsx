@@ -137,7 +137,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
     setSelectedTileId(null);
   }, [match.currentTurn, match.board.length, match.roundNumber, isPaused]);
 
-  // Smooth 15-second turn countdown display + subtle final-3s warning tick on your turn
+  // Smooth 30-second turn countdown display + subtle final-3s warning tick on your turn
   useEffect(() => {
     if (turnDeadlineMs === null || match.status !== 'playing' || isPaused) {
       setRemainingMs(null);
@@ -503,7 +503,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
 
       {/* Bottom Dock: Player Rack & Mobile-First Thumb Controls */}
       <section className="relative shrink-0 border-t border-amber-100/10 bg-[#18120E] px-2.5 sm:px-6 pt-2.5 pb-3">
-        {/* Live 15-Second Turn Countdown Bar */}
+        {/* Live 30-Second Turn Countdown Bar */}
         {timerSeconds !== null && match.status === 'playing' && privacyLockedForSeat === null && (
           <div
             className="absolute top-0 left-0 right-0 h-[3px] bg-amber-100/8 overflow-hidden"
@@ -522,7 +522,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
                 className={
                   isTimerUrgent
                     ? 'fill-red-500'
-                    : timerSeconds <= 8
+                    : timerSeconds <= 10
                     ? 'fill-amber-400'
                     : 'fill-emerald-500'
                 }
@@ -583,7 +583,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
           </div>
         ) : (
           <div className="mx-auto flex max-w-6xl flex-col lg:flex-row items-center justify-between gap-2.5">
-            {/* Turn Prompt + 15s Timer + Mobile Pass CTA */}
+            {/* Turn Prompt + 30s Timer + Mobile Pass CTA */}
             <div className="flex w-full lg:w-auto items-center justify-between lg:justify-start gap-3">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">

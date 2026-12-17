@@ -702,3 +702,46 @@ export function chooseAiMove(
     slamIntensity: bestOption!.slamIntensity,
   };
 }
+
+/**
+ * Generates varied, non-uniform thinking delays so AI opponents pace their plays
+ * inconsistently like real people reading the domino table.
+ */
+export function computeHumanLikeAiDelayMs(state: MatchState, seat: number): number {
+  const hand = state.hands[seat] ?? [];
+  const legalMoves = getLegalMovesForHand(state, hand);
+  const totalOptions = legalMoves.reduce((sum, m) => sum + m.ends.length, 0);
+  const botStyle = state.players[seat]?.botStyle ?? 'strategist';
+  const r = Math.random();
+
+  // Last bone or opening forced Double-Six pose
+  if (hand.length <= 1 || (state.board.length === 0 && state.mustPlayDoubleSix)) {
+    if (r < 0.7) return Math.round(480 + Math.random() * 620);
+    if (r < 0.92) return Math.round(1150 + Math.random() * 850);
+    return Math.round(2100 + Math.random() * 1100);
+  }
+
+  // Must knock / pass — humans still scan their bones to verify no match
+  if (totalOptions === 0) {
+    if (r < 0.35) return Math.round(750 + Math.random() * 650);
+    if (r < 0.8) return Math.round(1500 + Math.random() * 1300);
+    return Math.round(2900 + Math.random() * 1700);
+  }
+
+  // Single forced play
+  if (totalOptions === 1) {
+    if (r < 0.45) return Math.round(550 + Math.random() * 650);
+    if (r < 0.85) return Math.round(1300 + Math.random() * 1150);
+    return Math.round(2500 + Math.random() * 1500);
+  }
+
+  // Multiple choices: shift odds slightly by persona, while remaining unpredictable
+  const styleBias = botStyle === 'slammer' ? -0.07 : botStyle === 'strategist' ? 0.07 : 0;
+  const roll = Math.min(0.999, Math.max(0, r + styleBias));
+
+  if (roll < 0.22) return Math.round(600 + Math.random() * 650);
+  if (roll < 0.62) return Math.round(1400 + Math.random() * 1450);
+  if (roll < 0.88) return Math.round(3000 + Math.random() * 2100);
+  return Math.round(5300 + Math.random() * 2900);
+}
+

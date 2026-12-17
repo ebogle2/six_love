@@ -6,7 +6,9 @@ export type SlamIntensity = 'soft' | 'firm' | 'slam';
 
 export type BoardEnd = 'left' | 'right';
 
-export const TURN_TIMER_SECONDS = 15;
+export type AiPlayTiming = 'immediate' | 'human';
+
+export const TURN_TIMER_SECONDS = 30;
 export const TURN_TIMER_MS = TURN_TIMER_SECONDS * 1000;
 
 export const ONLINE_PAUSE_BUDGET_SECONDS = 5 * 60;

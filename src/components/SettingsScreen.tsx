@@ -1,15 +1,17 @@
 import React from 'react';
-import { ArrowLeft, BookOpen, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, BookOpen, Cpu, Volume2, VolumeX } from 'lucide-react';
 import { soundEngine } from '../audio/dominoSoundEngine';
-import type { SlamIntensity } from '../shared/dominoTypes';
+import type { AiPlayTiming, SlamIntensity } from '../shared/dominoTypes';
 
 interface SettingsScreenProps {
   muted: boolean;
   volume: number;
   defaultSlamIntensity: SlamIntensity;
+  aiPlayTiming: AiPlayTiming;
   onToggleMute: () => void;
   onVolumeChange: (vol: number) => void;
   onDefaultSlamChange: (intensity: SlamIntensity) => void;
+  onAiPlayTimingChange: (timing: AiPlayTiming) => void;
   onOpenRules: () => void;
   onBack: () => void;
 }
@@ -18,9 +20,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   muted,
   volume,
   defaultSlamIntensity,
+  aiPlayTiming,
   onToggleMute,
   onVolumeChange,
   onDefaultSlamChange,
+  onAiPlayTimingChange,
   onOpenRules,
   onBack,
 }) => {
@@ -124,6 +128,62 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               ))}
             </div>
           </div>
+        </section>
+
+        {/* AI Play Timing */}
+        <section className="rounded-2xl border border-amber-100/12 bg-[#1B1410] p-5 space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-300/20 bg-[#130E0B] text-amber-400">
+              <Cpu className="h-4 w-4" />
+            </div>
+            <div>
+              <h2 className="font-display text-base font-bold text-amber-50">
+                AI Play Timing
+              </h2>
+              <p className="text-xs text-amber-100/60">
+                Choose whether yard AI opponents play immediately or take varied, inconsistent pauses like real players.
+              </p>
+            </div>
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="AI play timing"
+            className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#130E0B] p-1"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={aiPlayTiming === 'human'}
+              onClick={() => onAiPlayTimingChange('human')}
+              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                aiPlayTiming === 'human'
+                  ? 'bg-amber-500 text-[#18100A]'
+                  : 'text-amber-100/70 hover:text-amber-50'
+              }`}
+            >
+              Human-like Delay
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={aiPlayTiming === 'immediate'}
+              onClick={() => onAiPlayTimingChange('immediate')}
+              className={`min-h-[44px] rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                aiPlayTiming === 'immediate'
+                  ? 'bg-amber-500 text-[#18100A]'
+                  : 'text-amber-100/70 hover:text-amber-50'
+              }`}
+            >
+              Immediate
+            </button>
+          </div>
+
+          <p className="text-xs text-amber-100/65">
+            {aiPlayTiming === 'human'
+              ? 'AI opponents vary their thinking time unpredictably from turn to turn — snapping fast on obvious bones or pausing longer to read the table.'
+              : 'AI opponents play their bone right away as soon as their turn begins.'}
+          </p>
         </section>
 
         {/* Live Soundboard Preview */}

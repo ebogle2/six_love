@@ -15,6 +15,7 @@ import { OnlineLobbyView } from './components/OnlineLobbyView';
 import { ProfileScreen } from './components/ProfileScreen';
 import { RulesModal } from './components/RulesModal';
 import { SettingsScreen } from './components/SettingsScreen';
+import { SplashScreen } from './components/SplashScreen';
 import {
   auth,
   clampDisplayName,
@@ -39,6 +40,7 @@ import {
   applyPassTurn,
   applyPlayTile,
   chooseAiMove,
+  computeHumanLikeAiDelayMs,
   createMatchState,
   getNextRoundStarterSeat,
   startNewRound,
@@ -46,6 +48,7 @@ import {
 } from './shared/dominoEngine';
 import { JAMAICAN_CALLS, TURN_TIMER_MS } from './shared/dominoTypes';
 import type {
+  AiPlayTiming,
   BoardEnd,
   GameRuleMode,
   MatchState,
@@ -70,6 +73,24 @@ type AppScreen =
   | 'settings';
 
 const GUEST_PROFILE_KEY = 'sixlove_guest_profile_v2';
+const AI_TIMING_KEY = 'sixlove_ai_play_timing_v1';
+
+function loadAiPlayTiming(): AiPlayTiming {
+  try {
+    const saved = localStorage.getItem(AI_TIMING_KEY);
+    return saved === 'immediate' ? 'immediate' : 'human';
+  } catch {
+    return 'human';
+  }
+}
+
+function saveAiPlayTiming(timing: AiPlayTiming): void {
+  try {
+    localStorage.setItem(AI_TIMING_KEY, timing);
+  } catch {
+    // ignore storage failures
+  }
+}
 
 function loadGuestProfile(): PlayerProfile | null {
   try {
@@ -147,6 +168,8 @@ class AppErrorBoundary extends Component<
 }
 
 function SixLoveApp() {
+  const [splashFading, setSplashFading] = useState(false);
+  const [splashDone, setSplashDone] = useState(false);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -156,12 +179,27 @@ function SixLoveApp() {
   const [returnScreen, setReturnScreen] = useState<AppScreen>('home');
 
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [aiPlayTiming, setAiPlayTiming] = useState<AiPlayTiming>(() => loadAiPlayTiming());
   const [slamShakeKey, setSlamShakeKey] = useState(0);
   const [activeShout, setActiveShout] = useState<TableEmote | null>(null);
   const shoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRegOverridesRef = useRef<{ displayName?: string; parish?: string } | undefined>(
     undefined
   );
+
+  // Initial 3-second themed launch splash screen
+  useEffect(() => {
+    const fadeTimer = setTimeout(() => {
+      setSplashFading(true);
+    }, 2700);
+    const doneTimer = setTimeout(() => {
+      setSplashDone(true);
+    }, 3000);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(doneTimer);
+    };
+  }, []);
 
   // Local Match State
   const [localPlayStyle, setLocalPlayStyle] = useState<'solo' | 'local-pass'>('solo');
@@ -352,6 +390,11 @@ function SixLoveApp() {
     []
   );
 
+  const handleAiPlayTimingChange = useCallback((timing: AiPlayTiming) => {
+    setAiPlayTiming(timing);
+    saveAiPlayTiming(timing);
+  }, []);
+
   const triggerShout = useCallback((emote: TableEmote) => {
     setActiveShout(emote);
     soundEngine.playCallChime(emote.soundType);
@@ -516,7 +559,10 @@ function SixLoveApp() {
       return;
     }
 
-    const delay = 720 + Math.floor(Math.random() * 380);
+    const delay =
+      aiPlayTiming === 'immediate'
+        ? 75
+        : computeHumanLikeAiDelayMs(localMatch, activeSeat);
     const timer = setTimeout(() => {
       setLocalMatch((prev) => {
         if (!prev || prev.status !== 'playing' || prev.currentTurn !== activeSeat) return prev;
@@ -574,11 +620,12 @@ function SixLoveApp() {
     localPaused,
     localPlayStyle,
     localViewerSeat,
+    aiPlayTiming,
     triggerSlamFeedback,
     recordStatsIfMatchEnded,
   ]);
 
-  // Local Game: 15-Second Human Turn Timer with Automatic Move Selection (freezes while paused)
+  // Local Game: 30-Second Human Turn Timer with Automatic Move Selection (freezes while paused)
   useEffect(() => {
     if (
       screen !== 'local-game' ||
@@ -890,13 +937,9 @@ function SixLoveApp() {
     setScreen(target);
   };
 
-  // Initial Firebase auth bootstrap splash
-  if (!authReady) {
-    return (
-      <div className="flex min-h-[100dvh] items-center justify-center bg-[#130E0B] text-amber-200/80 text-sm font-medium">
-        Loading Six-Love...
-      </div>
-    );
+  // Initial 3-second themed launch splash screen (also waits for Firebase auth bootstrap)
+  if (!splashDone || !authReady) {
+    return <SplashScreen fadingOut={splashFading && authReady} />;
   }
 
   // Login / Register Entry Screen (NO persistent banner)
@@ -1110,11 +1153,13 @@ function SixLoveApp() {
           muted={profile.soundMuted}
           volume={profile.soundVolume}
           defaultSlamIntensity={profile.defaultSlamIntensity}
+          aiPlayTiming={aiPlayTiming}
           onToggleMute={() => persistAudioPrefs({ soundMuted: !profile.soundMuted })}
           onVolumeChange={(soundVolume) => persistAudioPrefs({ soundVolume })}
           onDefaultSlamChange={(defaultSlamIntensity) =>
             persistAudioPrefs({ defaultSlamIntensity })
           }
+          onAiPlayTimingChange={handleAiPlayTimingChange}
           onOpenRules={() => setRulesOpen(true)}
           onBack={() => setScreen(returnScreen)}
         />
