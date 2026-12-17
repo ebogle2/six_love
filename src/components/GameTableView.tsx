@@ -18,6 +18,7 @@ import type {
 } from '../shared/dominoTypes';
 import { DominoBoard } from './DominoBoard';
 import { DominoTile } from './DominoTile';
+import { MatchWinnerBanner } from './MatchWinnerBanner';
 import { RoundModal } from './RoundModal';
 
 function formatPauseClock(ms: number): string {
@@ -80,6 +81,7 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
   const [pauseRemainingMs, setPauseRemainingMs] = useState<number | null>(null);
+  const [bannerCompletedKey, setBannerCompletedKey] = useState<string | null>(null);
   const lastWarnSecRef = useRef<number | null>(null);
   const [isCompactMobile, setIsCompactMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
@@ -176,6 +178,25 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
     const interval = setInterval(tick, 200);
     return () => clearInterval(interval);
   }, [isPaused, pauseDeadlineMs]);
+
+  // Hold the WINNER! pop-up banner in front of the domino table for 3 seconds when a game/match ends before cutting to the summary
+  const roundEndKey =
+    (match.status === 'round-over' || match.status === 'match-over') && match.roundSummary
+      ? `${match.id}-${match.roundNumber}-${match.status}`
+      : null;
+
+  useEffect(() => {
+    if (!roundEndKey) {
+      setBannerCompletedKey(null);
+      return;
+    }
+    if (bannerCompletedKey === roundEndKey) return;
+
+    const timer = setTimeout(() => {
+      setBannerCompletedKey(roundEndKey);
+    }, 3000);
+    return () => clearTimeout(timer);
+  }, [roundEndKey, bannerCompletedKey]);
 
   const timerSeconds = remainingMs !== null ? Math.ceil(remainingMs / 1000) : null;
   const timerProgressPct =
@@ -851,19 +872,33 @@ export const GameTableView: React.FC<GameTableViewProps> = ({
         </div>
       )}
 
-      {/* Round Over / Match Over / Six-Love / Bruk-up Modal */}
-      {match.roundSummary && (match.status === 'round-over' || match.status === 'match-over') && (
-        <RoundModal
-          summary={match.roundSummary}
-          players={match.players}
-          ruleMode={match.ruleMode}
-          targetScore={match.targetScore}
-          teamScores={match.teamScores}
-          playerScores={match.playerScores}
-          onNextRound={onNextRound}
-          onRematch={onRematch}
-          onExit={onLeave}
-        />
+      {/* End-of-Game/Match: 3-second WINNER! Pop-Up Banner in front of domino table, then cut to Summary */}
+      {roundEndKey !== null && match.roundSummary && bannerCompletedKey !== roundEndKey ? (
+        <MatchWinnerBanner summary={match.roundSummary} />
+      ) : (
+        roundEndKey !== null &&
+        match.roundSummary && (
+          <RoundModal
+            summary={match.roundSummary}
+            players={match.players}
+            ruleMode={match.ruleMode}
+            targetScore={match.targetScore}
+            teamScores={match.teamScores}
+            playerScores={match.playerScores}
+            onNextRound={() => {
+              setBannerCompletedKey(null);
+              onNextRound();
+            }}
+            onRematch={() => {
+              setBannerCompletedKey(null);
+              onRematch();
+            }}
+            onExit={() => {
+              setBannerCompletedKey(null);
+              onLeave();
+            }}
+          />
+        )
       )}
     </div>
   );

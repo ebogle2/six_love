@@ -182,7 +182,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <p className="text-xs text-amber-100/65">
             {aiPlayTiming === 'human'
               ? 'AI opponents vary their thinking time unpredictably from turn to turn — snapping fast on obvious bones or pausing longer to read the table.'
-              : 'AI opponents play their bone right away as soon as their turn begins.'}
+              : 'AI opponents play promptly at the original game pace without extra human-like pauses.'}
           </p>
         </section>
 

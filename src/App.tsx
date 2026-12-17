@@ -561,7 +561,7 @@ function SixLoveApp() {
 
     const delay =
       aiPlayTiming === 'immediate'
-        ? 75
+        ? 720 + Math.floor(Math.random() * 380)
         : computeHumanLikeAiDelayMs(localMatch, activeSeat);
     const timer = setTimeout(() => {
       setLocalMatch((prev) => {
